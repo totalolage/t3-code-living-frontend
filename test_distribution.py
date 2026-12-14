@@ -121,6 +121,36 @@ class Distribution(unittest.TestCase):
             self.run_steps("prepare", "1.0.1")
         self.assertEqual(old, self.install.live_marker())
 
+    def test_prepare_picks_the_newest_build_in_any_listing_order(self):
+        older, newer = "c" * 40, "d" * 40
+        for rev in (older, newer):
+            ci.REV = rev
+            self.package(self.target)
+            (self.out / f"{rev}.json").write_bytes((self.out / "frontend.json").read_bytes())
+            (self.out / f"{rev}.tar.gz").write_bytes(
+                (self.out / "frontend.tar.gz").read_bytes()
+            )
+        tags = {rev: f"frontend-v{self.target}-{rev}" for rev in (older, newer)}
+
+        def response(url, limit, path):
+            if url.startswith("https://api.github.com/"):
+                st.save(
+                    path,
+                    [
+                        dict(tag_name=tags[older], draft=False, created_at="2030-01-02"),
+                        dict(tag_name=tags[newer], draft=True, created_at="2030-01-03"),
+                        dict(tag_name=tags[newer], draft=False, created_at="2030-01-03"),
+                        dict(tag_name=tags[older], draft=False, created_at="2030-01-01"),
+                    ],
+                )
+                return
+            rev = next(r for r, tag in tags.items() if f"/{tag}/" in url)
+            suffix = ".json" if path.name == "frontend.json" else ".tar.gz"
+            shutil.copyfile(self.out / (rev + suffix), path)
+
+        self.fetch.side_effect = response
+        self.assertEqual(self.run_steps("prepare", self.target)["commit"], newer)
+
     def test_unsafe_archive(self):
         path = self.out / "bad.tar.gz"
         for i, name in enumerate(["../x", "/tmp/x", "frontend.json", "link"]):

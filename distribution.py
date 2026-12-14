@@ -103,8 +103,10 @@ def fetch(url, limit, destination):
 
 
 def latest(repo, target, scratch, gh):
+    # GitHub does not list releases newest first, so compare creation times.
     prefix = f"frontend-v{target}-"
     listing = scratch / "releases.json"
+    found = []
     for page in range(1, 11):
         endpoint = f"repos/{repo}/releases?per_page=100&page={page}"
         if gh:
@@ -119,10 +121,12 @@ def latest(repo, target, scratch, gh):
                 and tag.startswith(prefix)
                 and re.fullmatch("[a-f0-9]{40}", tag[len(prefix) :])
             ):
-                return tag[len(prefix) :], row
+                found.append((str(row.get("created_at") or ""), tag[len(prefix) :], row))
         if len(rows) < 100:
             break
-    raise ValueError(f"No published frontend for {target} in {repo}")
+    require(found, f"No published frontend for {target} in {repo}")
+    _, rev, row = max(found, key=lambda item: item[0])
+    return rev, row
 
 
 def unpack(archive, dist):
