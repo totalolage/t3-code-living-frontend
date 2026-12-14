@@ -12,7 +12,7 @@ Configuration records the path to `gh`. The CLI uses its saved login for release
 
 Run `releases OWNER/REPO` without the flag to resume anonymous downloads, or `releases off` on a source installation to resume local builds.
 
-For a new subscription on Linux, enable Labs workflows and webhooks, keep
+For a new subscription on Linux or macOS, enable Labs workflows and webhooks, keep
 the helper clone installed and run these commands while T3 is running.
 
 ```sh

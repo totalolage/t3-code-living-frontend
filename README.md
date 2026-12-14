@@ -1,6 +1,6 @@
 # T3 Code Living Front-end
 
-Build a personal web frontend for stock T3 Code on Linux. Register its production folder once. The existing web bootstrap checks the desktop version before loading the app. A local T3 workflow prepares a matching build before restart and activates it only when that desktop is running.
+Build a personal web frontend for stock T3 Code on Linux or macOS. Register its production folder once. The existing web bootstrap checks the desktop version before loading the app. A local T3 workflow prepares a matching build before restart and activates it only when that desktop is running.
 
 This is an experimental, independent integration. The initial source is [v0.1.16](https://github.com/pingdotgg/t3code/tree/64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff). This repository contains a web patch and build tooling. Source mode downloads the checkout locally. It never pushes to T3, installs a desktop update itself or edits the desktop database.
 
@@ -16,7 +16,7 @@ Builds run read-only. Publishing, issue management and validated parent updates 
 
 ### Install prebuilt files
 
-Use Linux with renameat2, Python 3.11+, a running stock T3 desktop and enabled Labs workflows and webhooks as below. Keep this helper directory in place. No local T3 checkout, Node installation, build or listening preview service is required. Only subscribe to a trusted repository. Checksums detect damage but cannot protect against a malicious publisher with write access to that repository.
+Use Linux with renameat2 or macOS on APFS, Python 3.11+ (macOS ships 3.9, so run a newer `python3`), a running stock T3 desktop and enabled Labs workflows and webhooks as below. Keep this helper directory in place. No local T3 checkout, Node installation, build or listening preview service is required. Only subscribe to a trusted repository. Checksums detect damage but cannot protect against a malicious publisher with write access to that repository.
 
 ```sh
 export PROFILE="$HOME/.t3"
@@ -31,7 +31,7 @@ For an existing source installation, replace the first two Python commands with 
 
 ## Source build prerequisites
 
-- Linux with glibc, a filesystem supporting `renameat2(RENAME_EXCHANGE)`, Git with `range-diff`, Python 3.11 or newer and Node.js with npm. Select Node 26.14.0 for the initial v0.1.16 checkout. For later releases check the target’s Node and package manager pins.
+- Linux with glibc and a filesystem supporting `renameat2(RENAME_EXCHANGE)`, or macOS with the state directory on APFS for `renamex_np(RENAME_SWAP)`, Git with `range-diff`, Python 3.11 or newer and Node.js with npm. Select Node 26.14.0 for the initial v0.1.16 checkout. For later releases check the target’s Node and package manager pins.
 - Start with a disposable stock v0.1.16 desktop profile and its matching `t3` CLI. The desktop must be running, with a primary loopback server and a populated `userdata/server-runtime.json`. Enable **Settings → Labs → Workflows** there. Webhooks must be allowed.
 - Use a private, persistent location with room for the monorepo, dependencies and retained builds. Setup saves absolute tool paths and PATH. Keep the project clone in place. Git and dependency installation run code as your user. Trust the checkout, your patches, the release source, tools and workflow directory.
 

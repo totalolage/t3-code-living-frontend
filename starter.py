@@ -59,7 +59,13 @@ def digest(root):
 
 def exchange(left, right):
     libc = ctypes.CDLL(None, use_errno=True)
-    if libc.renameat2(-100, os.fsencode(left), -100, os.fsencode(right), 2):
+    paths = os.fsencode(left), os.fsencode(right)
+    # RENAME_SWAP on macOS and RENAME_EXCHANGE on Linux are both 2.
+    if sys.platform == "darwin":
+        failed = libc.renamex_np(*paths, ctypes.c_uint(2))
+    else:
+        failed = libc.renameat2(-100, paths[0], -100, paths[1], ctypes.c_uint(2))
+    if failed:
         raise OSError(ctypes.get_errno(), "Atomic directory exchange failed")
 
 
@@ -572,6 +578,7 @@ class Installation:
 
 
 def main(root, action, *args):
+    require(sys.version_info >= (3, 11), "Use Python 3.11 or newer")
     os.umask(0o077)
     root = Path(root).expanduser().resolve()
     if action in ("init", "subscribe"):

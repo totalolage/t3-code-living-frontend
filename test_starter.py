@@ -1,4 +1,4 @@
-"""Use real Git, file hashing and renameat2 with a tiny local release fixture."""
+"""Use real Git, file hashing and the platform's atomic directory exchange with a tiny local release fixture."""
 
 import os
 import shutil
@@ -12,11 +12,32 @@ from unittest.mock import patch
 import starter as st
 
 
+class Exchange(unittest.TestCase):
+    def test_swaps_directories_atomically(self):
+        with tempfile.TemporaryDirectory() as temp:
+            left, right = Path(temp, "live"), Path(temp, "swap")
+            for path, text in ((left, "old"), (right, "new")):
+                path.mkdir()
+                (path / "index.html").write_text(text)
+            st.exchange(left, right)
+            self.assertEqual((left / "index.html").read_text(), "new")
+            self.assertEqual((right / "index.html").read_text(), "old")
+
+    def test_missing_side_fails_without_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            live = Path(temp, "live")
+            live.mkdir()
+            (live / "index.html").write_text("old")
+            with self.assertRaises(OSError):
+                st.exchange(live, Path(temp, "missing"))
+            self.assertEqual((live / "index.html").read_text(), "old")
+
+
 class Updates(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.host = str(uuid.uuid4())
         self.repo = self.root / "source"
         self.repo.mkdir()
