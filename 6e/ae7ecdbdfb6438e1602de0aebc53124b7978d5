@@ -1,0 +1,21 @@
+distribution.py
+  s_9ca49affca5e11::t_6c25c8e852e5c0 106,109,124,127-129
+test_distribution.py
+  s_9ca49affca5e11::t_04fa0b11e9bdcc 124-153
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6eae7ecdbdfb6438e1602de0aebc53124b7978d5",
+  "prompts": {},
+  "sessions": {
+    "s_9ca49affca5e11": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3971c6c7-49d3-43d1-b090-4f4fb4e10007",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Filip Kalný <filip@kalny.net>"
+    }
+  }
+}
