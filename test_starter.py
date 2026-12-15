@@ -7,9 +7,26 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import starter as st
+
+
+class UpdateReplay(unittest.TestCase):
+    def test_only_exact_conflict_inputs_can_be_resolved(self):
+        import update_replay
+
+        rows = update_replay.CONFLICTS.splitlines()
+        for changed in (
+            rows[:-1],
+            [*rows, rows[0]],
+            [rows[0].replace("100644", "100755"), *rows[1:]],
+            [rows[0].replace(rows[0].split()[1], "0" * 40), *rows[1:]],
+        ):
+            install = Mock()
+            install.git.return_value = "\n".join(changed)
+            self.assertFalse(update_replay.resolve(install, Path(".")))
+            install.git.assert_called_once_with("ls-files", "--unmerged", cwd=Path("."))
 
 
 class Exchange(unittest.TestCase):

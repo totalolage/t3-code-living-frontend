@@ -170,15 +170,21 @@ class Installation:
         tree = self.root / ("work-" + uuid.uuid4().hex)
         self.git("worktree", "add", "--detach", str(tree), job["tip"])
         try:
-            self.git(
-                "-c",
-                "rebase.updateRefs=false",
-                "rebase",
-                "--onto",
-                job["base"],
-                job["old"],
-                cwd=tree,
-            )
+            try:
+                self.git(
+                    "-c",
+                    "rebase.updateRefs=false",
+                    "rebase",
+                    "--onto",
+                    job["base"],
+                    job["old"],
+                    cwd=tree,
+                )
+            except subprocess.CalledProcessError:
+                from update_replay import resolve
+
+                if not resolve(self, tree):
+                    raise
         except subprocess.CalledProcessError:
             save(self.root / ("conflict-" + tree.name), {"key": job["key"]})
             print(
