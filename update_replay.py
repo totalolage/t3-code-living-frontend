@@ -70,12 +70,15 @@ def resolve_reviewed_conflicts(install, tree):
     ).replace(
         "          if (version !== null) {",
         """          if (version !== null && pinned && version !== pinned) {
-            reportLocalError("Could not install update", "Desktop download changed. Retry.");
+            reportLocalError(
+              resolve(msg("Could not install update")),
+              resolve(msg("Desktop download changed. Retry.")),
+            );
           } else if (version !== null) {""",
     )
     hook.write_text(source)
     # Reject even a partial substitution before staging the resolution.
-    if git("hash-object", HOOK) != "7e65b6e4f186c2debba44699110c673aa17905c1":
+    if git("hash-object", HOOK) != "5a6f3e89a04ab118c8afa396c2b69e150a3731c2":
         return False
     git("add", "--", *paths)
     git("-c", "core.editor=true", "-c", "rebase.updateRefs=false", "rebase", "--continue")

@@ -277,7 +277,7 @@ if (process.env.FRONTEND_TEST_SRC) {
           events.push("remote");
           return { localVersion: await steps.prepareLocal(), servers: [failedServer] };
         },
-        collectUpdateEverythingResult: result => result, resolve() {}, getMessages() {},
+        collectUpdateEverythingResult: result => result, resolve: value => value, msg: value => value, getMessages() {},
         showUpdateEverythingResult: result => summaries.push(result),
         saveUpdateEverythingResult() {},
       });
