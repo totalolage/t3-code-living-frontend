@@ -23,7 +23,7 @@ CONFLICTS = """\
 HOOK = "apps/web/src/components/sidebar/useUpdateEverything.ts"
 
 
-def resolve(install, tree):
+def resolve_reviewed_conflicts(install, tree):
     def git(*args):
         return install.git(*args, cwd=tree)
 
@@ -69,12 +69,13 @@ def resolve(install, tree):
               : downloadLocal(reportLocalError),""",
     ).replace(
         "          if (version !== null) {",
-        """          if (pinned && version !== pinned) throw new Error("Desktop download changed. Retry.");
-          if (version !== null) {""",
+        """          if (version !== null && pinned && version !== pinned) {
+            reportLocalError("Could not install update", "Desktop download changed. Retry.");
+          } else if (version !== null) {""",
     )
     hook.write_text(source)
     # Reject even a partial substitution before staging the resolution.
-    if git("hash-object", HOOK) != "d2b8031e4c60211ff50c8e30ba3a8a957db5fec3":
+    if git("hash-object", HOOK) != "7e65b6e4f186c2debba44699110c673aa17905c1":
         return False
     git("add", "--", *paths)
     git("-c", "core.editor=true", "-c", "rebase.updateRefs=false", "rebase", "--continue")

@@ -181,9 +181,9 @@ class Installation:
                     cwd=tree,
                 )
             except subprocess.CalledProcessError:
-                from update_replay import resolve
+                from update_replay import resolve_reviewed_conflicts
 
-                if not resolve(self, tree):
+                if not resolve_reviewed_conflicts(self, tree):
                     raise
         except subprocess.CalledProcessError:
             save(self.root / ("conflict-" + tree.name), {"key": job["key"]})

@@ -260,6 +260,8 @@ if (process.env.FRONTEND_TEST_SRC) {
   if (hook.includes("resolveInstallVersion")) {
     test("fleet work waits for preparation and cannot replace a prepared track installer", async () => {
       const events = [];
+      const summaries = [];
+      const failedServer = { label: "remote", outcome: { status: "failed" } };
       const start = hook.indexOf("run: async (");
       const end = hook.lastIndexOf("  };");
       assert.ok(start >= 0 && end > start);
@@ -273,9 +275,10 @@ if (process.env.FRONTEND_TEST_SRC) {
         waitForUpdateRestart: async () => true,
         runUpdateEverything: async steps => {
           events.push("remote");
-          return { localVersion: await steps.prepareLocal() };
+          return { localVersion: await steps.prepareLocal(), servers: [failedServer] };
         },
-        collectUpdateEverythingResult: () => ({}), resolve() {},
+        collectUpdateEverythingResult: result => result, resolve() {}, getMessages() {},
+        showUpdateEverythingResult: result => summaries.push(result),
         saveUpdateEverythingResult() {},
       });
       const callbacks = {
@@ -283,8 +286,18 @@ if (process.env.FRONTEND_TEST_SRC) {
         resolveInstallVersion: async () => "1.0.3",
         installLocal: async (_, version) => { events.push(version); return true; },
       };
-      await assert.rejects(run(callbacks), /download changed/);
+      await run(callbacks);
       assert.deepEqual(events, ["download", "prepare", "remote"]);
+      assert.match(summaries[0].localFailures[0], /download changed/);
+      assert.equal(summaries[0].servers[0], failedServer);
+      events.length = 0;
+      await run({ ...callbacks, resolveInstallVersion: async report => {
+        report("Could not install update", "Missing installer");
+        return null;
+      } });
+      assert.deepEqual(events, ["download", "prepare", "remote"]);
+      assert.deepEqual([...summaries[1].localFailures], ["Could not install update: Missing installer"]);
+      assert.equal(summaries[1].servers[0], failedServer);
       events.length = 0;
       await run({ ...callbacks, resolveInstallVersion: async () => "1.0.2" });
       assert.deepEqual(events, ["download", "prepare", "remote", "1.0.2"]);

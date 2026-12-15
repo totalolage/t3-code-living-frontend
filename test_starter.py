@@ -25,8 +25,24 @@ class UpdateReplay(unittest.TestCase):
         ):
             install = Mock()
             install.git.return_value = "\n".join(changed)
-            self.assertFalse(update_replay.resolve(install, Path(".")))
+            self.assertFalse(update_replay.resolve_reviewed_conflicts(install, Path(".")))
             install.git.assert_called_once_with("ls-files", "--unmerged", cwd=Path("."))
+
+    def test_partial_hook_edit_stays_unmerged(self):
+        import update_replay
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            hook = tree / update_replay.HOOK
+            hook.parent.mkdir(parents=True)
+            hook.write_text("missing the expected hook")
+            install = Mock()
+            install.git.side_effect = [update_replay.CONFLICTS, "", "0" * 40]
+            self.assertFalse(update_replay.resolve_reviewed_conflicts(install, tree))
+            self.assertEqual(
+                [call.args[0] for call in install.git.call_args_list],
+                ["ls-files", "checkout", "hash-object"],
+            )
 
 
 class Exchange(unittest.TestCase):
