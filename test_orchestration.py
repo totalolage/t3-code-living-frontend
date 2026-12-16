@@ -88,7 +88,7 @@ elif args[0]=='workflow':
     assert args[-1]=='version=1.2.3'
 elif 'commits/main' in args[1]: print(os.environ['GITHUB_SHA'])
 elif 'issues?' in args[-1]: print('[[]]')
-elif args[-1].endswith('/latest'): print('{"tag_name":"v1.2.3"}')
+elif args[-1].endswith('/latest'): print('{"tag_name":"v1.2.3","draft":false,"prerelease":false}')
 elif 'fixture/root/releases?' in args[-1]:
     assets=[dict(name=n,state='uploaded',size=1) for n in ('frontend.json','frontend.tar.gz')]
     print(json.dumps([[dict(tag_name='frontend-v1.2.3-'+os.environ['PARENT'],draft=False,assets=assets)]]))

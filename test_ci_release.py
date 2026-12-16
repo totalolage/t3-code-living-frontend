@@ -46,15 +46,73 @@ class Releases(unittest.TestCase):
         self.repairs = json.loads(values["repairs"])
         return json.loads(values["targets"])
 
+    def latest(self, tag="v0.1.16", **flags):
+        return json.dumps(dict(tag_name=tag, draft=False, prerelease=False) | flags)
+
+    def test_root_uses_only_latest(self):
+        def api(*args):
+            if args == ("api", ci.UPSTREAM + "/latest"):
+                return self.latest()
+            if args[-1] == ci.UPSTREAM + "?per_page=100":
+                return json.dumps(
+                    [dict(tag_name="v0.1.17-nightly.20261216.1", draft=False)]
+                )
+            self.assertTrue(args[-1].startswith("repos/owner/project/"))
+            return "[]"
+
+        self.gh.side_effect = api
+        self.assertEqual(self.targets(), ["0.1.16"])
+        self.assertEqual(self.repairs, [])
+        self.assertEqual(self.gh.call_count, 3)
+
+    def test_invalid_latest(self):
+        for response in (
+            self.latest(draft=True),
+            self.latest(prerelease=True),
+            self.latest("v0.1.17-nightly.20261216.1"),
+            self.latest("0.1.16"),
+            self.latest("v0.1.17-rc.1"),
+            "{}",
+            "null",
+            '{"tag_name":"v1.2.3"}',
+        ):
+            self.gh.return_value = response
+            with self.subTest(response=response), self.assertRaises(ValueError):
+                self.targets()
+
+    def test_historical_failures(self):
+        nightly = "0.1.17-nightly.20261216.1"
+
+        def issue(version):
+            return json.loads(self.issue("b" * 40)) | dict(
+                title=ci.TITLE + version, number=7
+            )
+
+        def release(version):
+            return dict(tag_name=f"frontend-v{version}-{ci.REV}", draft=False)
+
+        issues = [
+            issue(v)
+            for v in (nightly, "bad", "0.1.17-rc.1", "0.1.17-nightly.20261216.2")
+        ]
+        published = [release("0.1.16"), release(nightly)]
+        for event in ("push", "schedule"):
+            os.environ["GITHUB_EVENT_NAME"] = event
+            for retry, repaired in ((False, False), (True, False), (True, True)):
+                self.gh.side_effect = [
+                    self.latest(),
+                    json.dumps([issues + ([issue("1.0.0")] if retry else [])]),
+                    json.dumps([published + ([release("1.0.0")] if repaired else [])]),
+                ]
+                self.assertEqual(
+                    self.targets(), ["1.0.0"] if retry and not repaired else []
+                )
+                self.assertEqual(self.repairs, ["1.0.0"] if repaired else [])
+        self.assertTrue(all(call.args[0] == "api" for call in self.gh.call_args_list))
+
     def test_channels_retry_and_dedup(self):
         self.gh.side_effect = [
-            '{"tag_name":"v1.2.3"}',
-            json.dumps(
-                [
-                    dict(tag_name="v1.2.4-nightly.20261212." + n, draft=n == "11")
-                    for n in ("9", "11", "10", "bad")
-                ]
-            ),
+            self.latest("v1.2.3"),
             json.dumps(
                 [
                     [
@@ -68,13 +126,12 @@ class Releases(unittest.TestCase):
             ),
             json.dumps([[dict(tag_name=ci.tag("1.2.3"), draft=False)]]),
         ]
-        self.assertEqual(self.targets(), ["1.0.0", "1.2.4-nightly.20261212.10"])
+        self.assertEqual(self.targets(), ["1.0.0"])
 
     def test_scheduled_failure_waits_for_push(self):
         os.environ["GITHUB_EVENT_NAME"] = "schedule"
         self.gh.side_effect = [
-            '{"tag_name":"v1.2.3"}',
-            "[]",
+            self.latest("v1.2.3"),
             json.dumps(
                 [
                     [
@@ -125,7 +182,7 @@ class Releases(unittest.TestCase):
 
             def plan(event):
                 os.environ["GITHUB_EVENT_NAME"] = event
-                self.gh.side_effect = ['{"tag_name":"v1.2.4"}', "[]", "[[]]", "[]"]
+                self.gh.side_effect = [self.latest("v1.2.4"), "[[]]", "[]"]
                 return self.targets()
 
             for event in ("push", "schedule"):
@@ -135,6 +192,10 @@ class Releases(unittest.TestCase):
             lock.write_text("[]")
             ci.VALIDATION.write_text(json.dumps(record | {"target": "ersion 1.2.3"}))
             self.assertEqual(plan("schedule"), ["1.2.4"])
+            ci.VALIDATION.write_text(
+                json.dumps(record | {"target": "1.2.5-nightly.20261216.1"})
+            )
+            self.assertEqual(plan("push"), ["1.2.4"])
             ci.VALIDATION.unlink()
             self.assertEqual(plan("schedule"), ["1.2.4"])
 
@@ -143,8 +204,7 @@ class Releases(unittest.TestCase):
         issue = json.loads(self.issue("b" * 40)) | {"number": 7}
         for stable in ("v1.0.0", "v1.0.1"):
             self.gh.side_effect = [
-                json.dumps({"tag_name": stable}),
-                "[]",
+                self.latest(stable),
                 json.dumps([[issue]]),
                 "[]",
             ]
@@ -239,6 +299,7 @@ class Releases(unittest.TestCase):
             with (
                 patch.object(ci, "failures", return_value={}),
                 patch.object(ci, "REV", "b" * 40),
+                patch.object(ci, "current_main", return_value=True),
                 self.assertRaises(ValueError),
             ):
                 ci.publish("1.0.0")
@@ -263,9 +324,32 @@ class Releases(unittest.TestCase):
         self.assertLess(len(body), 2000)
 
     def test_manual(self):
-        os.environ["VERSION"] = "v1.0.0"
-        with self.assertRaises(ValueError):
-            ci.plan()
+        for version in (
+            "1.0.0-nightly.20261216.1",
+            "v1.0.0",
+            "1.0.0-rc.1",
+            "1.0.0-beta",
+            "1.2",
+            "123456789.0.0",
+            "1.2.3 ",
+            "１.2.3",
+        ):
+            os.environ["VERSION"] = version
+            with (
+                self.subTest(version=version),
+                self.assertRaisesRegex(ValueError, "bare stable"),
+            ):
+                ci.plan()
+            for job in (ci.prepare, ci.build, ci.publish, ci.reconcile):
+                with (
+                    self.subTest(job=job, version=version),
+                    self.assertRaisesRegex(ValueError, "bare stable"),
+                ):
+                    job(version)
+        ci.parent_targets.assert_not_called()
+        self.gh.assert_not_called()
+        self.assertFalse(list(self.out.iterdir()))
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
         os.environ["VERSION"] = "1.0.0"
         self.gh.return_value = "[]"
         self.assertEqual(self.targets(), ["1.0.0"])
@@ -301,7 +385,7 @@ class Releases(unittest.TestCase):
         data = ci.st.read(self.out / "frontend.json")
         self.assertEqual(data["digest"], ci.st.digest(dist))
         ci.stage("complete")
-        self.gh.return_value = "[]"
+        self.gh.side_effect = [ci.REV, "[]", "[]", ""]
         ci.publish("1.0.0")
         self.assertEqual(
             self.gh.call_args.args[:3],
@@ -317,15 +401,17 @@ class Releases(unittest.TestCase):
 
     def test_existing_release_is_untouched(self):
         self.gh.side_effect = [
+            ci.REV,
             "[]",
             json.dumps([[dict(tag_name=ci.tag("1.0.0"), draft=False)]]),
         ]
         ci.publish("1.0.0")
-        self.assertEqual(self.gh.call_count, 2)
+        self.assertEqual(self.gh.call_count, 3)
 
     def test_failure_updates_issue_without_injecting_markdown(self):
         ci.stage("replay", ["apps/web/file.ts", "@someone", "foo\n```"])
         self.gh.side_effect = [
+            ci.REV,
             json.dumps(
                 [
                     [

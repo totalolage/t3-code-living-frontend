@@ -41,6 +41,7 @@ class ParentUpdates(unittest.TestCase):
         )
         self.main = ci.REV
         self.stable = "v1.2.3"
+        self.flags = {}
         self.data = b"new lock\n"
         self.issues = []
         self.writes = []
@@ -71,7 +72,10 @@ class ParentUpdates(unittest.TestCase):
         ):
             return json.dumps([self.issues])
         if args == ("api", ci.UPSTREAM + "/latest"):
-            return json.dumps({"tag_name": self.stable})
+            return json.dumps(
+                {"tag_name": self.stable, "draft": False, "prerelease": False}
+                | self.flags
+            )
         self.writes.append(args)
         if args[:2] == ("api", "graphql"):
             return "b" * 40
@@ -148,6 +152,38 @@ class ParentUpdates(unittest.TestCase):
         with patch.object(ci, "parent_targets", return_value={"1.2.2"}):
             self.assertEqual(self.plan(), {})
             self.assertFalse(self.writes)
+
+    def test_unvalidated_upstream_latest_plans_nothing(self):
+        for stable, flags in [
+            ("v1.2.3", {"prerelease": True}),
+            ("v1.2.3", {"draft": True}),
+            ("v1.2.3-rc.1", {}),
+            ("1.2.3", {}),
+        ]:
+            with self.subTest(stable=stable, flags=flags):
+                self.stable, self.flags = stable, flags
+                with self.assertRaises(ValueError):
+                    self.plan()
+                self.assertFalse(self.writes)
+
+    def test_validated_stable_survives_new_release(self):
+        self.schedule()
+        self.stable = "v1.2.4"
+        parent.finish()
+        self.assertIn("version=1.2.3", self.writes[-1])
+
+    def test_invalid_target_has_no_side_effects(self):
+        self.schedule()
+        self.refresh.reset_mock()
+        for target in ("1.2.3-nightly.20261216.1", "v1.2.3", "1.2", ""):
+            with self.subTest(target=target):
+                os.environ["TARGET"] = target
+                with self.assertRaises(ValueError):
+                    parent.finish()
+                with self.assertRaises(ValueError):
+                    parent.validate()
+        self.assertFalse(self.writes)
+        self.refresh.assert_not_called()
 
     def test_races_do_not_publish(self):
         self.schedule()

@@ -13,10 +13,12 @@ your declared patches. Only extend a parent that already publishes releases.
 
 ## Desktop compatibility
 
-Living Front-end discovers stable and nightly versions from T3. Each child
+Living Front-end discovers the latest published stable T3 release. Each child
 checks the public GitHub releases of its direct parent hourly and on main
-pushes. It builds only versions with an uploaded archive and manifest under
-the exact version and pinned parent SHA. Manual requests have the same gate.
+pushes. It builds all stable versions with an uploaded archive and manifest under
+the exact version and pinned parent SHA. Manual requests take a bare stable version (`0.1.16`) and have the same gate.
+Nightly archives and failure issues are ignored. A parent with only nightlies
+leaves the child waiting until a stable release is available.
 If the parent fails, descendants wait without filing duplicate repair issues.
 A child that fails after the parent succeeded owns its own repair issue.
 Publishing one version does not prove compatibility with another.
@@ -71,7 +73,7 @@ during validation, the next poll can try the updated combination.
 After the commit, the writer starts **Frontend releases** on main for that
 stable version. The validation file records that version and the lock’s SHA-256 digest.
 Pushes and scheduled runs include that version while the lock matches, even
-after a failed dispatch, a later push or a new stable desktop release. Release publication and nightly compatibility are separate checks.
+after a failed dispatch, a later push or a new stable desktop release.
 
 ## Failed updates
 
