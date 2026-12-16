@@ -38,11 +38,12 @@ def pages(endpoint):
 def failure_issues():
     issues = pages(f"repos/{REPO}/issues?state=open&per_page=100")
     return {
-        issue["title"][len(TITLE) :]: issue
+        version: issue
         for issue in issues
         if issue["user"]["login"] == "github-actions[bot]"
         and issue["title"].startswith(TITLE)
         and "pull_request" not in issue
+        and is_stable(version := issue["title"][len(TITLE) :])
     }
 
 
@@ -58,22 +59,34 @@ def failure_revision(issue):
     return match[1] if match else None
 
 
-def nightly(releases):
-    versions = []
-    for item in releases:
-        tag = item["tag_name"]
-        if item["draft"] or not tag.startswith("v") or "-nightly." not in tag:
-            continue
-        try:
-            version = st.release(tag[1:])
-        except ValueError:
-            continue
-        versions.append(version)
-    return max(versions, key=lambda v: tuple(map(int, v.split(".")[-2:])), default=None)
+def is_stable(value):
+    return isinstance(value, str) and bool(
+        re.fullmatch(r"[0-9]{1,8}(?:\.[0-9]{1,8}){2}", value)
+    )
+
+
+def stable_version(value):
+    st.require(
+        is_stable(value), "Expected a bare stable T3 version (MAJOR.MINOR.PATCH)"
+    )
+    return value
+
+
+def latest_stable():
+    release = json.loads(gh("api", UPSTREAM + "/latest"))
+    st.require(
+        isinstance(release, dict)
+        and release.get("draft") is False
+        and release.get("prerelease") is False
+        and isinstance(release.get("tag_name"), str)
+        and release["tag_name"].startswith("v"),
+        "Expected a published stable T3 release from releases/latest",
+    )
+    return stable_version(release["tag_name"][1:])
 
 
 def tag(target):
-    return f"frontend-v{st.release(target)}-{REV}"
+    return f"frontend-v{stable_version(target)}-{REV}"
 
 
 def validated_target():
@@ -85,11 +98,10 @@ def validated_target():
         record = json.loads(VALIDATION.read_bytes())
         if (
             isinstance(record, dict)
-            and isinstance(record.get("target"), str)
-            and "-" not in record["target"]
+            and is_stable(record.get("target"))
             and record.get("sha256") == checksum(lock)
         ):
-            return st.release(record["target"])
+            return record["target"]
     except (OSError, ValueError):
         pass
     return None
@@ -107,9 +119,11 @@ def parent_targets():
     suffix = "-" + pins[0]["revision"]
     versions = set()
     for row in pages(f"repos/{parent}/releases?per_page=100"):
-        name = row["tag_name"]
+        name = row.get("tag_name")
         if (
             row["draft"]
+            or row.get("prerelease")
+            or not isinstance(name, str)
             or not name.startswith("frontend-v")
             or not name.endswith(suffix)
         ):
@@ -119,29 +133,25 @@ def parent_targets():
             for asset in row["assets"]
             if asset["state"] == "uploaded" and asset["size"] > 0
         }
-        if {"frontend.json", "frontend.tar.gz"} <= assets:
-            try:
-                versions.add(st.release(name[len("frontend-v") : -len(suffix)]))
-            except ValueError:
-                continue
+        version = name[len("frontend-v") : -len(suffix)]
+        if is_stable(version) and {"frontend.json", "frontend.tar.gz"} <= assets:
+            versions.add(version)
     return versions
 
 
 def plan():
-    allowed = parent_targets()
-    if version := os.getenv("VERSION"):
-        targets = {st.release(version)}
+    version = os.getenv("VERSION")
+    if version or os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+        targets = {stable_version(version)}
+        allowed = parent_targets()
         st.require(
             allowed is None or version in allowed, "Waiting for pinned parent release"
         )
         opened = failures()
     else:
+        allowed = parent_targets()
         if allowed is None:
-            latest = json.loads(gh("api", UPSTREAM + "/latest"))["tag_name"]
-            st.require(latest.startswith("v"), "Unexpected stable tag")
-            targets = {st.release(latest[1:])}
-            if version := nightly(json.loads(gh("api", UPSTREAM + "?per_page=100"))):
-                targets.add(version)
+            targets = {latest_stable()}
         else:
             targets = set(allowed)
             if not targets:
@@ -150,13 +160,13 @@ def plan():
             targets.add(target)
         opened = failure_issues()
         if os.environ["GITHUB_EVENT_NAME"] == "push":
-            targets.update(st.release(v) for v in opened)
+            targets.update(opened)
         elif os.environ["GITHUB_EVENT_NAME"] == "schedule":
             for version, issue in opened.items():
                 if failure_revision(issue) == REV:
                     targets.discard(version)
                 else:
-                    targets.add(st.release(version))
+                    targets.add(version)
         if allowed is not None:
             targets.intersection_update(allowed)
     released = published_tags()
@@ -209,6 +219,7 @@ def pins(tree):
 
 
 def prepare(target):
+    stable_version(target)
     OUT.mkdir()
     stage("setup")
     ROOT.mkdir()
@@ -287,6 +298,7 @@ def close_repair(target, number):
 
 def reconcile(target):
     """Retry a failed close independently of the build matrix."""
+    stable_version(target)
     if not current_main():
         return
     # Re-read after acquiring the target's publication lock. Planning is advisory.
@@ -314,6 +326,7 @@ def excerpt(text, *, diagnostics_only=True):
 
 
 def build(target):
+    stable_version(target)
     with tempfile.TemporaryFile(mode="w+b") as log:
         with contextlib.redirect_stderr(
             io.TextIOWrapper(log, encoding="utf-8", write_through=True)
@@ -405,6 +418,9 @@ def report(target, number, status):
 
 
 def publish(target):
+    stable_version(target)
+    if not current_main():
+        sys.exit("Main advanced. Discarding obsolete build.")
     number = failures().get(target)
     if tag(target) in published_tags():
         if number:
@@ -466,13 +482,13 @@ def publish(target):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "reconcile":
-        reconcile(st.release(os.environ["TARGET"]))
-    elif sys.argv[1] == "plan":
+    if sys.argv[1] == "plan":
         plan()
     else:
-        if sys.argv[1] == "publish" and not current_main():
-            sys.exit("Main advanced. Discarding obsolete build.")
-        {"prepare": prepare, "build": build, "publish": publish}[sys.argv[1]](
-            st.release(os.environ["TARGET"])
-        )
+        jobs = {
+            "prepare": prepare,
+            "build": build,
+            "publish": publish,
+            "reconcile": reconcile,
+        }
+        jobs[sys.argv[1]](os.environ["TARGET"])

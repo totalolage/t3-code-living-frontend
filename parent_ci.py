@@ -99,9 +99,7 @@ def plan():
             close(opened, "No pending parent update on main.")
         return
     digest = hashlib.sha256(data).hexdigest()
-    tag = json.loads(ci.gh("api", ci.UPSTREAM + "/latest"))["tag_name"]
-    ci.st.require(tag.startswith("v") and "-" not in tag, "Unexpected stable tag")
-    target = ci.st.release(tag[1:])
+    target = ci.latest_stable()
     if target not in ci.parent_targets():
         print(f"Waiting for parent to publish v{target} at the proposed revision.")
         return
@@ -147,6 +145,7 @@ def managed_changes():
 
 
 def validate():
+    ci.stable_version(os.environ["TARGET"])
     check(candidate())
     toolkit.apply(Path.cwd(), managed_changes())
 
@@ -203,12 +202,12 @@ def commit(data, target):
 
 
 def finish():
+    target = ci.stable_version(os.environ["TARGET"])
     if not ci.current_main():
         return
     opened = issue()
     data = resolve(opened)
     check(data)
-    target = ci.st.release(os.environ["TARGET"])
     if os.environ["BUILD_RESULT"] != "success":
         report(
             opened,

@@ -44,6 +44,34 @@ class Cascade(unittest.TestCase):
             ci.plan()
         return json.loads(stream.getvalue().split("targets=")[1])
 
+    def test_mixed_parent_archives(self):
+        assets = [
+            dict(name=name, state="uploaded", size=5)
+            for name in ("frontend.json", "frontend.tar.gz")
+        ]
+
+        def archive(version):
+            return dict(
+                tag_name=f"frontend-v{version}-" + "b" * 40, draft=False, assets=assets
+            )
+
+        self.releases.extend(
+            archive("0.1.17-nightly.20261216." + n) for n in ("1", "2")
+        )
+        self.assertEqual(self.plan(), [])
+        self.releases.extend(
+            [
+                archive("0.1.16"),
+                archive("bad"),
+                archive("0.1.17-rc.1"),
+                archive("0.1.15") | dict(assets=assets[:1]),
+                archive("0.1.14") | dict(tag_name="frontend-v0.1.14-" + "c" * 40),
+            ]
+        )
+        self.assertEqual(self.plan(), ["0.1.16"])
+        self.releases.append(archive("0.1.13"))
+        self.assertEqual(self.plan(), ["0.1.13", "0.1.16"])
+
     def test_exact_parent_release_required_for_every_trigger(self):
         release = dict(
             tag_name="frontend-v1.2.3-" + "b" * 40,

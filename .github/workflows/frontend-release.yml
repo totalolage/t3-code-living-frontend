@@ -5,6 +5,7 @@ on:
     inputs:
       version:
         type: string
+        description: Bare stable T3 Code version, or omit for automatic discovery
         required: false
   schedule:
     - cron: '27 * * * *'
@@ -13,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Bare T3 Code version, e.g. 0.1.16
+        description: Bare stable T3 Code version, e.g. 0.1.16
         required: true
         type: string
 
