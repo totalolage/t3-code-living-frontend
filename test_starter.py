@@ -7,9 +7,42 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import starter as st
+
+
+class UpdateReplay(unittest.TestCase):
+    def test_only_exact_conflict_inputs_can_be_resolved(self):
+        import update_replay
+
+        rows = update_replay.CONFLICTS.splitlines()
+        for changed in (
+            rows[:-1],
+            [*rows, rows[0]],
+            [rows[0].replace("100644", "100755"), *rows[1:]],
+            [rows[0].replace(rows[0].split()[1], "0" * 40), *rows[1:]],
+        ):
+            install = Mock()
+            install.git.return_value = "\n".join(changed)
+            self.assertFalse(update_replay.resolve_reviewed_conflicts(install, Path(".")))
+            install.git.assert_called_once_with("ls-files", "--unmerged", cwd=Path("."))
+
+    def test_partial_hook_edit_stays_unmerged(self):
+        import update_replay
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            hook = tree / update_replay.HOOK
+            hook.parent.mkdir(parents=True)
+            hook.write_text("missing the expected hook")
+            install = Mock()
+            install.git.side_effect = [update_replay.CONFLICTS, "", "0" * 40]
+            self.assertFalse(update_replay.resolve_reviewed_conflicts(install, tree))
+            self.assertEqual(
+                [call.args[0] for call in install.git.call_args_list],
+                ["ls-files", "checkout", "hash-object"],
+            )
 
 
 class Exchange(unittest.TestCase):
