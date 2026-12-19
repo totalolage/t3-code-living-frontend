@@ -252,3 +252,107 @@ test("failed preparation offers explicit bundled recovery without installing", a
   view.dialog().children[2].onclick();
   assert.equal(restored, 1);
 });
+
+// Exercise the replayed hook with the version-returning desktop API. The
+// editable 0.1.16 base still has the older boolean download callback.
+if (process.env.FRONTEND_TEST_SRC) {
+  const hook = readFileSync(process.env.FRONTEND_TEST_SRC + "/components/sidebar/useUpdateEverything.ts", "utf8");
+  if (hook.includes("resolveInstallVersion")) {
+    function makeRun({ channelSwitch, localUpdateVersion = "1.0.1", prepare }) {
+      const events = [];
+      const summaries = [];
+      const failedServer = { label: "remote", outcome: { status: "failed" } };
+      const start = hook.indexOf("run: async (");
+      const end = hook.lastIndexOf("  };");
+      assert.ok(start >= 0 && end > start);
+      const run = vm.runInNewContext(stripTypeScriptTypes("({" + hook.slice(start, end) + "}).run"), {
+        providers: { machines: [] }, servers: [], localUpdateVersion, channelSwitch,
+        installed: () => true,
+        prepare: async expected => {
+          events.push(["prepare", expected]);
+          return prepare ? prepare(expected) : (expected ?? "1.0.2");
+        },
+        acceptsTrackSwitchRelease: version => version === "1.0.2",
+        setUpdateEverythingRun() {}, UPDATE_RESTART_DELAY_MS: 0,
+        waitForUpdateRestart: async () => true,
+        runUpdateEverything: async steps => {
+          events.push(["remote"]);
+          return { localVersion: await steps.prepareLocal(), servers: [failedServer] };
+        },
+        collectUpdateEverythingResult: result => result, resolve: value => value, msg: value => value,
+        getMessages: async () => {},
+        showUpdateEverythingResult: result => summaries.push(result),
+        saveUpdateEverythingResult() {},
+        clearSavedUpdateEverythingResult() {},
+        closeFinishedUpdateRun: value => value,
+      });
+      return { run, events, summaries, failedServer };
+    }
+
+    test("fleet work waits for preparation and cannot replace a prepared track installer", async () => {
+      const { run, events, summaries, failedServer } = makeRun({
+        channelSwitch: { channel: "stable", version: "1.0.1" },
+      });
+      const callbacks = {
+        downloadLocal: async () => { events.push(["download"]); return "1.0.2"; },
+        resolveInstallVersion: async () => "1.0.3",
+        installLocal: async (_, version) => { events.push(["install", version]); return true; },
+      };
+      await run(callbacks);
+      assert.deepEqual(events, [["download"], ["prepare", "1.0.2"], ["remote"]]);
+      assert.match(summaries[0].localFailures[0], /download changed/);
+      assert.equal(summaries[0].servers[0], failedServer);
+
+      events.length = 0;
+      await run({
+        ...callbacks,
+        resolveInstallVersion: async report => {
+          report("Could not install update", "Missing installer");
+          return null;
+        },
+      });
+      assert.deepEqual(events, [["download"], ["prepare", "1.0.2"], ["remote"]]);
+      assert.deepEqual([...summaries[1].localFailures], ["Could not install update: Missing installer"]);
+      assert.equal(summaries[1].servers[0], failedServer);
+
+      events.length = 0;
+      await run({ ...callbacks, resolveInstallVersion: async () => "1.0.2" });
+      assert.deepEqual(events, [["download"], ["prepare", "1.0.2"], ["remote"], ["install", "1.0.2"]]);
+
+      events.length = 0;
+      await assert.rejects(
+        run({
+          ...callbacks,
+          downloadLocal: async () => { events.push(["download"]); return "1.0.0"; },
+        }),
+        /download changed/,
+      );
+      assert.deepEqual(events, [["download"]]);
+    });
+
+    test("coordinated download prepares the downloaded version before remote work", async () => {
+      const { run, events } = makeRun({ localUpdateVersion: "1.0.1" });
+      await run({
+        downloadLocal: async () => { events.push(["download"]); return "1.0.2"; },
+        installLocal: async (_, version) => { events.push(["install", version]); return true; },
+      });
+      assert.deepEqual(events, [["download"], ["prepare", "1.0.2"], ["remote"], ["install", "1.0.2"]]);
+
+      events.length = 0;
+      await run({
+        installLocal: async (_, version) => { events.push(["install", version]); return true; },
+      });
+      assert.deepEqual(events, [["prepare", "1.0.1"], ["remote"], ["install", "1.0.1"]]);
+
+      events.length = 0;
+      await assert.rejects(
+        run({
+          downloadLocal: async () => { events.push(["download"]); return null; },
+          installLocal: async (_, version) => { events.push(["install", version]); return true; },
+        }),
+        /Could not download update/,
+      );
+      assert.deepEqual(events, [["download"]]);
+    });
+  }
+}
