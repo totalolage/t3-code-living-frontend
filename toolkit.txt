@@ -4,6 +4,7 @@ distribution.py
 layers.py
 parent_ci.py
 starter.py
+update_replay.py
 toolkit.py
 workflow.ts
 ipd.ts.in
