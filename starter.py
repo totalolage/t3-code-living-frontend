@@ -46,6 +46,12 @@ def release(value):
     return value
 
 
+def is_stable(value):
+    return isinstance(value, str) and bool(
+        re.fullmatch(r"[0-9]{1,8}(?:\.[0-9]{1,8}){2}", value)
+    )
+
+
 def digest(root):
     h = hashlib.sha256()
     for path in sorted(root.rglob("*")):
@@ -386,6 +392,120 @@ class Installation:
         save(self.root / ("healthy-" + marker["generation"]), marker)
         return marker
 
+    def probe_source(self, req, guard):
+        target = req["target"]
+        base_reply = {**req, "mode": "source", "distribution": None}
+        if not is_stable(target):
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "unsupported",
+                "code": "nightly_not_supported",
+                "step": "release channel",
+                "detail": f"Nightly desktop release {target} is not supported on a custom frontend.",
+            }
+        try:
+            snapshot = self.snapshot()
+        except ValueError as error:
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "error",
+                "code": "source_not_ready",
+                "step": "source checkout",
+                "detail": str(error),
+            }
+        except (OSError, subprocess.CalledProcessError):
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "error",
+                "code": "source_unavailable",
+                "step": "source checkout",
+                "detail": "Could not inspect the local custom frontend source checkout.",
+            }
+        ref = "refs/frontend/releases/" + target
+        tag = "refs/tags/v" + target
+        pinned = self.git("for-each-ref", "--format=%(objectname)", ref)
+        try:
+            listed = self.git("ls-remote", "--tags", UPSTREAM, tag)
+        except (OSError, subprocess.CalledProcessError):
+            if pinned and (target != FIRST or pinned == PIN):
+                guard()
+                return {
+                    **base_reply,
+                    "ok": True,
+                    "status": "ready",
+                    "code": "ready",
+                    "step": None,
+                    "base": pinned,
+                    "tip": snapshot["tip"],
+                    "recipe": RECIPE,
+                    "detail": None,
+                }
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "offline",
+                "code": "network_unavailable",
+                "step": "upstream release lookup",
+                "detail": "Could not reach upstream release tags. Check your network connection and retry.",
+            }
+        sha = None
+        for line in listed.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1] == tag:
+                sha = parts[0]
+                break
+        if not sha:
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "pending",
+                "code": "release_not_published",
+                "step": "upstream release lookup",
+                "detail": f"No published stable tag for {target} yet.",
+            }
+        if not re.fullmatch("[0-9a-f]{40}", sha):
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "error",
+                "code": "invalid_release_tag",
+                "step": "upstream release lookup",
+                "detail": f"Upstream tag for {target} returned an invalid commit hash.",
+            }
+        if pinned and pinned != sha:
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "error",
+                "code": "moved_release_tag",
+                "step": "upstream release lookup",
+                "detail": f"Upstream release tag for {target} moved unexpectedly.",
+            }
+        if target == FIRST and sha != PIN:
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "error",
+                "code": "unexpected_initial_release",
+                "step": "upstream release lookup",
+                "detail": f"Upstream tag for {target} does not match the pinned commit.",
+            }
+        guard()
+        return {
+            **base_reply,
+            "ok": True,
+            "status": "ready",
+            "code": "ready",
+            "step": None,
+            "base": sha,
+            "tip": snapshot["tip"],
+            "recipe": RECIPE,
+            "detail": None,
+        }
+
     def step(self, phase, req, pid):
         action = req["action"]
         target = release(req["target"])
@@ -406,7 +526,10 @@ class Installation:
                 self.live_marker()["generation"] == req["generation"],
                 "Stale publication",
             )
-            require(action == "prepare" or target == current, "Wrong desktop version")
+            require(
+                action in ("prepare", "probe") or target == current,
+                "Wrong desktop version",
+            )
 
         if (
             action == "activate"
@@ -417,7 +540,11 @@ class Installation:
             return marker
         guard()
         if phase == action == "probe":
-            return {"ok": True}
+            if self.config.get("distribution"):
+                import distribution
+
+                return distribution.probe(self, req, guard)
+            return self.probe_source(req, guard)
         if phase == action == "healthy":
             require(marker["target"] == target, "Wrong build")
             return self.confirm(marker)
@@ -604,8 +731,9 @@ def main(root, action, *args):
             {"home": str(home), "path": os.environ["PATH"], "host": host, **tools},
         )
     install = Installation(root)
+    read_only = action == "step" and bool(args) and args[0] == "probe"
     with (root / "lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        fcntl.flock(lock, fcntl.LOCK_SH if read_only else fcntl.LOCK_EX)
         # If the workflow is cancelled, a surviving build must finish before another writer.
         install.lock_fds = (lock.fileno(),)
         if action == "subscribe":

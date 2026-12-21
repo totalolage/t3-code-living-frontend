@@ -351,3 +351,27 @@ chmod +x node_modules/.bin/vp
         self.assertEqual(
             st.release("0.1.16-nightly.20261201.3"), "0.1.16-nightly.20261201.3"
         )
+
+    def test_source_probe_checks_without_building_or_mutating(self):
+        old_live = st.digest(self.app.live)
+        before_worktrees = list(self.root.glob("work-*"))
+        ready = self.app.step("probe", self.req("probe", "1.0.1"), os.getpid())
+        self.assertEqual(ready["status"], "ready")
+        self.assertEqual(ready["mode"], "source")
+        self.assertEqual(list(self.root.glob("work-*")), before_worktrees)
+        self.assertEqual(st.digest(self.app.live), old_live)
+
+        pending = self.app.step("probe", self.req("probe", "1.0.9"), os.getpid())
+        self.assertEqual(pending["status"], "pending")
+        self.assertEqual(pending["code"], "release_not_published")
+
+        nightly = self.app.step(
+            "probe", self.req("probe", "1.0.1-nightly.20261216.1"), os.getpid()
+        )
+        self.assertEqual(nightly["status"], "unsupported")
+        self.assertEqual(nightly["code"], "nightly_not_supported")
+
+        self.write("custom", "dirty")
+        dirty = self.app.step("probe", self.req("probe", "1.0.1"), os.getpid())
+        self.assertEqual(dirty["status"], "error")
+        self.assertEqual(dirty["step"], "source checkout")

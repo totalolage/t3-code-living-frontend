@@ -1,6 +1,12 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Custom frontend bootstrap and readiness diagnostics run before and outside i18n catalogs. */
 const version = import.meta.env.APP_VERSION;
 const key = "frontend-v1";
 const recovery = "Retry or use View → Restore Bundled Frontend.";
+const HOOK_PATH_RE = /^\/api\/hooks\/wf-frontend-v1\.update\/[\w-]+$/;
+const STABLE_VERSION_RE = /^[0-9]{1,8}(?:\.[0-9]{1,8}){2}$/;
+const POLL_INTERVAL_MS = 60_000;
+const DIALOG_STYLE_ID = "frontend-v1-dialog-style";
+
 const delay = () => new Promise<void>((resolve) => window.setTimeout(resolve, 1500));
 const network = {
   credentials: "omit",
@@ -9,39 +15,466 @@ const network = {
   referrerPolicy: "no-referrer",
 } as const;
 
-export function installed() {
-  return import.meta.env.PROD && typeof window !== "undefined" && window.desktopBridge;
+export type FrontendReadinessStatus =
+  | "idle"
+  | "checking"
+  | "ready"
+  | "pending"
+  | "offline"
+  | "missing-config"
+  | "verification-error"
+  | "unsupported";
+
+export interface FrontendReadiness {
+  readonly status: FrontendReadinessStatus;
+  readonly target: string | null;
+  readonly host: string | null;
+  readonly generation: string | null;
+  readonly mode: "distribution" | "source" | null;
+  readonly distribution: string | null;
+  readonly revision: string | null;
+  readonly code: string | null;
+  readonly step: string | null;
+  readonly reason: string | null;
+  readonly checkedAt: number | null;
 }
 
-function identity() {
+export interface DesktopUpdateTargetLike {
+  readonly status?: string | null;
+  readonly availableVersion?: string | null;
+  readonly downloadedVersion?: string | null;
+  readonly errorContext?: string | null;
+}
+
+export function isStableVersion(value: string | null | undefined): value is string {
+  return typeof value === "string" && STABLE_VERSION_RE.test(value);
+}
+
+export function sanitizeErrorText(input: unknown): string {
+  const raw =
+    input instanceof Error
+      ? input.message
+      : typeof input === "string"
+        ? input
+        : input == null
+          ? ""
+          : String(input);
+  return raw
+    .replace(/\/api\/hooks\/[^\s"'<>]+/g, "[redacted hook]")
+    .replace(/https?:\/\/[^\s"'<>]+/g, "[redacted url]")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/g, "[redacted token]")
+    .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/(?:\/(?:Users|home|var|tmp|private|etc)\/[^\s"'<>:,;)]+)/g, "[redacted path]")
+    .replace(/[A-Za-z]:\\[^\s"'<>:,;)]+/g, "[redacted path]")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export interface FrontendError extends Error {
+  readonly code: string;
+  readonly step: string | null;
+  readonly cancelled: boolean;
+}
+
+function makeFrontendError(
+  message: string,
+  code: string,
+  step: string | null = null,
+  cancelled = false,
+  cause?: unknown,
+): FrontendError {
+  const safe = sanitizeErrorText(message) || "Custom frontend check failed.";
+  const error = (cause === undefined ? new Error(safe) : new Error(safe, { cause })) as Error & {
+    code: string;
+    step: string | null;
+    cancelled: boolean;
+  };
+  error.name = "FrontendError";
+  error.code = code;
+  error.step = step;
+  error.cancelled = cancelled;
+  return error;
+}
+
+function isFrontendError(error: unknown): error is FrontendError {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    "cancelled" in error &&
+    typeof error.cancelled === "boolean"
+  );
+}
+
+export function isPreparationCancelled(error: unknown): boolean {
+  if (isFrontendError(error) && error.cancelled) return true;
+  if (error && typeof error === "object" && "cancelled" in error && error.cancelled === true) {
+    return true;
+  }
+  return error instanceof Error && /restart cancelled/i.test(error.message);
+}
+
+export function safePreparationError(
+  error: unknown,
+  fallback = "Custom frontend update check failed.",
+): string {
+  const sanitized = sanitizeErrorText(error);
+  return sanitized || fallback;
+}
+
+export function installed() {
+  if (!import.meta.env.PROD || typeof window === "undefined") return undefined;
+  const bridge = window.desktopBridge;
+  if (!bridge) return undefined;
+  if (typeof bridge.isCustomFrontend === "function" && !bridge.isCustomFrontend()) {
+    return undefined;
+  }
+  return bridge;
+}
+
+function readIdentity(): { readonly generation: string; readonly host: string } | null {
+  if (typeof document === "undefined") return null;
   const marker = document.querySelector<HTMLMetaElement>('meta[name="frontend-v1"]');
-  if (!marker?.content || !marker.dataset.host) throw new Error("Missing frontend identity");
+  if (!marker?.content || !marker.dataset?.host) return null;
   return { generation: marker.content, host: marker.dataset.host };
 }
 
-function configure() {
+function identity() {
+  const current = readIdentity();
+  if (!current) {
+    throw makeFrontendError("Missing frontend identity", "missing_identity", "frontend identity");
+  }
+  return current;
+}
+
+function readHookPath(host: string): string | null {
+  const path = localStorage.getItem(key + host);
+  if (!path || !HOOK_PATH_RE.test(path)) return null;
+  return path;
+}
+
+function ensureDialogStyles() {
+  if (typeof document === "undefined" || !document.head) return;
+  if (typeof document.getElementById === "function" && document.getElementById(DIALOG_STYLE_ID)) {
+    return;
+  }
+  const style = document.createElement("style");
+  if (!style) return;
+  style.id = DIALOG_STYLE_ID;
+  style.textContent = `
+dialog[data-frontend-dialog] {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(28rem, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100vh - max(5.5rem, env(titlebar-area-height, 0px) + 3rem));
+  overflow: auto;
+  padding: 1.5rem;
+  border-radius: 1rem;
+  border: 1px solid var(--border, rgba(161, 161, 170, 0.25));
+  background: var(--popover, var(--background, #18181b));
+  color: var(--popover-foreground, var(--foreground, #f4f4f5));
+  box-shadow: 0 24px 64px -20px rgba(0, 0, 0, 0.55);
+  font-family: inherit;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  text-align: left;
+  box-sizing: border-box;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+dialog[data-frontend-dialog]::backdrop {
+  background: color-mix(in srgb, var(--background, #09090b) 62%, transparent);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+dialog[data-frontend-dialog] * {
+  box-sizing: border-box;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+dialog[data-frontend-dialog] [data-frontend-dialog-title] {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--foreground, #fafafa);
+}
+dialog[data-frontend-dialog] [data-frontend-dialog-body] {
+  margin: 0;
+  color: var(--muted-foreground, #a1a1aa);
+}
+dialog[data-frontend-dialog] [data-frontend-dialog-step] {
+  margin: 0.75rem 0 0;
+  padding: 0.625rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border, rgba(161, 161, 170, 0.22));
+  background: color-mix(in srgb, var(--muted, #27272a) 55%, transparent);
+  color: var(--foreground, #f4f4f5);
+  font-size: 0.8125rem;
+}
+dialog[data-frontend-dialog] [data-frontend-dialog-note] {
+  margin: 0.75rem 0 0;
+  color: var(--muted-foreground, #a1a1aa);
+  font-size: 0.8125rem;
+}
+dialog[data-frontend-dialog] [data-frontend-dialog-input] {
+  display: block;
+  width: 100%;
+  margin-top: 0.875rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border, rgba(161, 161, 170, 0.3));
+  background: var(--background, #09090b);
+  color: var(--foreground, #fafafa);
+  font: inherit;
+}
+dialog[data-frontend-dialog] [data-frontend-dialog-input]:focus-visible {
+  outline: 2px solid var(--ring, #60a5fa);
+  outline-offset: 2px;
+}
+dialog[data-frontend-dialog] [data-frontend-dialog-actions] {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.625rem;
+  margin-top: 1.25rem;
+}
+dialog[data-frontend-dialog] button[data-frontend-dialog-btn] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2rem;
+  padding: 0.375rem 0.875rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border, rgba(161, 161, 170, 0.3));
+  background: var(--secondary, #27272a);
+  color: var(--secondary-foreground, #fafafa);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+dialog[data-frontend-dialog] button[data-frontend-dialog-btn="primary"] {
+  border-color: transparent;
+  background: var(--primary, #fafafa);
+  color: var(--primary-foreground, #18181b);
+}
+dialog[data-frontend-dialog] button[data-frontend-dialog-btn]:hover {
+  filter: brightness(1.06);
+}
+dialog[data-frontend-dialog] button[data-frontend-dialog-btn]:focus-visible {
+  outline: 2px solid var(--ring, #60a5fa);
+  outline-offset: 2px;
+}
+`;
+  document.head.append(style);
+}
+
+let dialogIdCounter = 0;
+
+function setAttr(el: Element | Record<string, unknown>, name: string, value: string) {
+  if ("setAttribute" in el && typeof el.setAttribute === "function") {
+    el.setAttribute(name, value);
+  }
+}
+
+function addListener(
+  el: EventTarget | Record<string, unknown>,
+  event: string,
+  handler: (event: Event) => void,
+) {
+  if ("addEventListener" in el && typeof el.addEventListener === "function") {
+    el.addEventListener(event, handler);
+  }
+}
+
+function focusablesIn(dialog: HTMLDialogElement): HTMLElement[] {
+  if (typeof dialog.querySelectorAll !== "function") return [];
+  return Array.from(
+    dialog.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  );
+}
+
+function createStyledDialog(options: {
+  readonly kind: "progress" | "failure" | "configure";
+  readonly role?: "dialog" | "alertdialog";
+  readonly title: string;
+  readonly body: string;
+  readonly step?: string | null;
+  readonly note?: string | null;
+  readonly onCancel?: () => void;
+}) {
+  ensureDialogStyles();
+  const id = ++dialogIdCounter;
+  const titleId = `frontend-v1-dialog-title-${id}`;
+  const bodyId = `frontend-v1-dialog-body-${id}`;
+  const previousFocus =
+    typeof document !== "undefined" &&
+    document.activeElement &&
+    typeof (document.activeElement as HTMLElement).focus === "function"
+      ? (document.activeElement as HTMLElement)
+      : null;
+
   const dialog = document.createElement("dialog");
+  setAttr(dialog, "data-frontend-dialog", options.kind);
+  setAttr(dialog, "role", options.role ?? "dialog");
+  setAttr(dialog, "aria-modal", "true");
+  setAttr(dialog, "aria-labelledby", titleId);
+  setAttr(dialog, "aria-describedby", bodyId);
+  if (dialog.style) {
+    dialog.style.setProperty("-webkit-app-region", "no-drag");
+    dialog.style.setProperty("app-region", "no-drag");
+  }
+
+  const heading = document.createElement("h2");
+  heading.id = titleId;
+  setAttr(heading, "data-frontend-dialog-title", "");
+  heading.textContent = options.title;
+
+  const body = document.createElement("p");
+  body.id = bodyId;
+  setAttr(body, "data-frontend-dialog-body", "");
+  body.textContent = options.body;
+
+  const content: Array<Node | string> = [heading, body];
+
+  let stepBox: HTMLParagraphElement | null = null;
+  if (options.step) {
+    stepBox = document.createElement("p");
+    setAttr(stepBox, "data-frontend-dialog-step", "");
+    stepBox.textContent = options.step;
+    content.push(stepBox);
+  }
+
+  let noteBox: HTMLParagraphElement | null = null;
+  if (options.note) {
+    noteBox = document.createElement("p");
+    setAttr(noteBox, "data-frontend-dialog-note", "");
+    noteBox.textContent = options.note;
+    content.push(noteBox);
+  }
+
+  const actions = document.createElement("div");
+  setAttr(actions, "data-frontend-dialog-actions", "");
+
+  const restoreFocus = () => {
+    if (previousFocus && (previousFocus.isConnected === undefined || previousFocus.isConnected)) {
+      try {
+        previousFocus.focus();
+      } catch {
+        // Ignore focus restore errors if the prior element is no longer focusable.
+      }
+    }
+  };
+
+  dialog.onclose = () => {
+    dialog.remove();
+    restoreFocus();
+  };
+
+  addListener(dialog, "cancel", (event) => {
+    event.preventDefault();
+    options.onCancel?.();
+    if (dialog.open) dialog.close();
+  });
+
+  addListener(dialog, "keydown", (rawEvent) => {
+    const event = rawEvent as KeyboardEvent;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      options.onCancel?.();
+      if (dialog.open) dialog.close();
+      return;
+    }
+    if (event.key === "Tab") {
+      const items = focusablesIn(dialog);
+      if (items.length === 0) return;
+      const first = items[0]!;
+      const last = items[items.length - 1]!;
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  });
+
+  const makeButton = (label: string, variant: "primary" | "secondary", onClick: () => void) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    setAttr(button, "data-frontend-dialog-btn", variant);
+    button.textContent = label;
+    button.onclick = onClick;
+    actions.append(button);
+    return button;
+  };
+
+  const open = (initialFocus?: HTMLElement | null, extraContent: Array<Node | string> = []) => {
+    dialog.append(...content, ...extraContent, actions);
+    document.body.append(dialog);
+    dialog.showModal();
+    const targetFocus = initialFocus ?? focusablesIn(dialog)[0] ?? null;
+    if (targetFocus && typeof targetFocus.focus === "function") {
+      targetFocus.focus();
+    }
+  };
+
+  return { dialog, heading, body, stepBox, noteBox, actions, makeButton, open };
+}
+
+export function openConfigureDialog() {
+  const modal = createStyledDialog({
+    kind: "configure",
+    role: "dialog",
+    title: "Configure frontend workflow hook",
+    body: "Paste the private frontend-v1 webhook path for this environment. It is stored locally in this window only.",
+  });
   const input = document.createElement("input");
   input.type = "password";
   input.autocomplete = "off";
   input.placeholder = "/api/hooks/…";
-  const save = document.createElement("button");
-  save.textContent = "Save locally";
-  save.onclick = () => {
+  setAttr(input, "data-frontend-dialog-input", "");
+  setAttr(input, "aria-label", "Private frontend-v1 hook path");
+
+  const saveAction = () => {
     const path = input.value.trim();
-    if (!/^\/api\/hooks\/wf-frontend-v1\.update\/[\w-]+$/.test(path)) {
-      input.setCustomValidity("Paste the frontend-v1 hook path only.");
-      input.reportValidity();
+    if (!HOOK_PATH_RE.test(path)) {
+      input.setCustomValidity?.("Paste the frontend-v1 hook path only.");
+      input.reportValidity?.();
       return;
     }
+    input.setCustomValidity?.("");
     localStorage.setItem(key + identity().host, path);
-    dialog.close();
+    modal.dialog.close();
     if (didMount) void mounted().catch(() => undefined);
+    void refreshReadiness({ force: true }).catch(() => undefined);
   };
-  dialog.onclose = () => dialog.remove();
-  dialog.append("Frontend workflow · private hook path ", input, save);
-  document.body.append(dialog);
-  dialog.showModal();
+
+  addListener(input, "keydown", (rawEvent) => {
+    const event = rawEvent as KeyboardEvent;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      saveAction();
+    }
+  });
+
+  modal.makeButton("Cancel", "secondary", () => modal.dialog.close());
+  modal.makeButton("Save locally", "primary", saveAction);
+  modal.open(input, [input]);
+  return modal.dialog;
+}
+
+function configure() {
+  return openConfigureDialog();
 }
 
 function primaryOrigin() {
@@ -56,7 +489,11 @@ function primaryOrigin() {
   if (!base) return null;
   const url = new URL(base);
   if (url.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname))
-    throw new Error("Expected local server");
+    throw makeFrontendError(
+      "Expected local server",
+      "non_loopback_origin",
+      "local server verification",
+    );
   return url.origin;
 }
 
@@ -73,38 +510,610 @@ async function verifiedOrigin(host: string, coldStart: boolean) {
       signal: AbortSignal.timeout(coldStart ? 2000 : 10000),
     }).catch(() => null);
     if (!descriptor || [408, 502, 503, 504].includes(descriptor.status)) continue;
-    if (!descriptor.ok) throw new Error("Wrong local server");
+    if (!descriptor.ok)
+      throw makeFrontendError(
+        "Wrong local server",
+        "wrong_local_server",
+        "local server verification",
+      );
     // A cold server can disconnect after headers. Only transport failures are retryable.
     const body = await descriptor.text().catch(() => null);
     if (body === null) continue;
-    if (JSON.parse(body)?.environmentId !== host) throw new Error("Wrong local server");
+    let parsed: { environmentId?: unknown } | null = null;
+    try {
+      parsed = JSON.parse(body) as { environmentId?: unknown };
+    } catch {
+      throw makeFrontendError(
+        "Wrong local server",
+        "wrong_local_server",
+        "local server verification",
+      );
+    }
+    if (parsed?.environmentId !== host)
+      throw makeFrontendError(
+        "Wrong local server",
+        "wrong_local_server",
+        "local server verification",
+      );
     if (primaryOrigin() === origin) return origin;
   }
-  throw new Error("Local server unavailable");
+  throw makeFrontendError(
+    "Local server unavailable",
+    "local_server_unavailable",
+    "local server discovery",
+  );
 }
 
-async function request(action: "prepare" | "activate" | "healthy", target: string) {
+async function request(action: "probe" | "prepare" | "activate" | "healthy", target: string) {
   const { generation, host } = identity();
-  const path = localStorage.getItem(key + host);
-  if (!path || !/^\/api\/hooks\/wf-frontend-v1\.update\/[\w-]+$/.test(path))
-    throw new Error("Press Ctrl+Alt+U to configure the frontend workflow.");
+  const path = readHookPath(host);
+  if (!path)
+    throw makeFrontendError(
+      "Frontend workflow hook is not configured. Open Settings → App (or press Ctrl+Alt+U) to configure it.",
+      "missing_hook",
+      "hook configuration",
+    );
   const origin = await verifiedOrigin(host, action === "activate");
   const attempt = [key, generation, action, target].join("/");
-  // Every restart intent requires fresh verification, even while a cancelled POST settles.
-  const previous = action === "prepare" ? null : localStorage.getItem(attempt);
+  // Every restart intent and availability probe requires a fresh request ID.
+  const previous =
+    action === "prepare" || action === "probe" ? null : localStorage.getItem(attempt);
   // oxlint-disable-next-line effecttsgo/crypto-random-uuid -- Bootstrap runs before the app runtime exists.
   const id = previous ?? crypto.randomUUID();
-  if (action !== "prepare") localStorage.setItem(attempt, id);
+  if (action !== "prepare" && action !== "probe") localStorage.setItem(attempt, id);
   const response = await fetch(origin + path, {
     ...network,
     method: "POST",
     body: JSON.stringify({ id, action, target, generation, host }),
     signal: AbortSignal.timeout(15000),
   }).catch(() => null);
-  if (response?.status !== 202) throw new Error("Check Labs → Workflows and the local hook.");
-  const { runId } = await response.json();
-  if (typeof runId !== "string" || !runId) throw new Error("Missing workflow run");
+  if (!response || [408, 502, 503, 504].includes(response.status)) {
+    throw makeFrontendError(
+      "Check Labs → Workflows and the local hook.",
+      "webhook_unreachable",
+      "workflow request",
+    );
+  }
+  if (response.status === 404 || response.status === 401 || response.status === 403) {
+    throw makeFrontendError(
+      "Frontend workflow hook was not accepted. Check Labs → Workflows and reconfigure the hook in Settings → App.",
+      "webhook_rejected",
+      "hook configuration",
+    );
+  }
+  if (response.status !== 202) {
+    throw makeFrontendError(
+      "Check Labs → Workflows and the local hook.",
+      "webhook_error",
+      "workflow request",
+    );
+  }
+  const payload = (await response.json().catch(() => null)) as { runId?: unknown } | null;
+  const runId = payload?.runId;
+  if (typeof runId !== "string" || !runId)
+    throw makeFrontendError("Missing workflow run", "missing_workflow_run", "workflow request");
   return { runId, id, attempt, host, generation, target };
+}
+
+function idleReadiness(
+  identityNow: { readonly host: string; readonly generation: string } | null = null,
+): FrontendReadiness {
+  return {
+    status: "idle",
+    target: null,
+    host: identityNow?.host ?? null,
+    generation: identityNow?.generation ?? null,
+    mode: null,
+    distribution: null,
+    revision: null,
+    code: null,
+    step: null,
+    reason: null,
+    checkedAt: null,
+  };
+}
+
+let readinessState: FrontendReadiness = idleReadiness();
+const readinessListeners = new Set<() => void>();
+let checkSeq = 0;
+let activeTarget: string | null = null;
+let pollTimer: number | null = null;
+let monitorStop: (() => void) | null = null;
+
+function notifyReadiness() {
+  for (const listener of readinessListeners) {
+    try {
+      listener();
+    } catch {
+      // Keep store notifications isolated.
+    }
+  }
+}
+
+function setReadiness(next: FrontendReadiness) {
+  readinessState = next;
+  notifyReadiness();
+}
+
+function clearPollTimer() {
+  if (pollTimer !== null) {
+    window.clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function schedulePoll(target: string, host: string, generation: string) {
+  clearPollTimer();
+  if (!installed()) return;
+  pollTimer = window.setTimeout(() => {
+    pollTimer = null;
+    const current = readIdentity();
+    if (
+      activeTarget !== target ||
+      !current ||
+      current.host !== host ||
+      current.generation !== generation
+    ) {
+      return;
+    }
+    void checkAvailability(target, { force: true }).catch(() => undefined);
+  }, POLL_INTERVAL_MS);
+}
+
+export function getReadiness(): FrontendReadiness {
+  return readinessState;
+}
+
+export function subscribeReadiness(listener: () => void): () => void {
+  readinessListeners.add(listener);
+  return () => {
+    readinessListeners.delete(listener);
+  };
+}
+
+export function resolveDesktopUpdateTarget(
+  state: DesktopUpdateTargetLike | null | undefined,
+): string | null {
+  if (!state) return null;
+  if (
+    state.downloadedVersion &&
+    (state.status === "downloaded" ||
+      (state.status === "error" &&
+        (state.errorContext === null || state.errorContext === "install")))
+  ) {
+    return state.downloadedVersion;
+  }
+  if (state.status === "available" && state.availableVersion) {
+    return state.availableVersion;
+  }
+  if (state.status === "error" && state.errorContext === "download" && state.availableVersion) {
+    return state.availableVersion;
+  }
+  return null;
+}
+
+export function isTargetReady(
+  target: string | null | undefined,
+  readiness: FrontendReadiness = readinessState,
+): boolean {
+  if (!installed()) return true;
+  if (!target || !isStableVersion(target)) return false;
+  const current = readIdentity();
+  if (!current) return false;
+  return (
+    readiness.status === "ready" &&
+    readiness.target === target &&
+    readiness.host === current.host &&
+    readiness.generation === current.generation
+  );
+}
+
+export function isInstallReady(
+  state: DesktopUpdateTargetLike | null | undefined,
+  readiness: FrontendReadiness = readinessState,
+): boolean {
+  if (!installed()) return true;
+  const target = state?.downloadedVersion ?? null;
+  return isTargetReady(target, readiness);
+}
+
+export function describeReadinessGate(
+  target: string | null,
+  readiness: FrontendReadiness = readinessState,
+): string {
+  if (!target) return "No desktop update is downloaded.";
+  if (!isStableVersion(target)) {
+    return `Nightly desktop build ${target} is not supported on a custom frontend.`;
+  }
+  const current = readIdentity();
+  if (!current) return "Custom frontend identity metadata is missing.";
+  const sameContext =
+    readiness.target === target &&
+    readiness.host === current.host &&
+    readiness.generation === current.generation;
+  if (sameContext && readiness.reason) {
+    return safePreparationError(readiness.reason);
+  }
+  if (sameContext) {
+    switch (readiness.status) {
+      case "pending":
+        return readiness.distribution
+          ? `Waiting for ${readiness.distribution} to publish a stable custom frontend for ${target}.`
+          : `Waiting for a published stable custom frontend build for ${target}.`;
+      case "offline":
+        return `Offline. Cannot verify whether a custom frontend build for ${target} is available.`;
+      case "missing-config":
+        return "Frontend workflow hook is not configured. Open Settings → App to configure it.";
+      case "verification-error":
+        return `Custom frontend verification failed for ${target}.`;
+      case "checking":
+        return `Checking custom frontend availability for ${target}…`;
+      case "unsupported":
+        return `Desktop release ${target} is not supported on a custom frontend.`;
+      case "ready":
+        return `Custom frontend is ready for ${target}.`;
+      case "idle":
+        break;
+    }
+  }
+  return `Custom frontend for ${target} has not been verified yet.`;
+}
+
+function classifyPreProbeError(
+  error: unknown,
+  target: string,
+): Pick<FrontendReadiness, "status" | "code" | "step" | "reason"> {
+  if (isFrontendError(error)) {
+    if (
+      error.code === "missing_identity" ||
+      error.code === "missing_hook" ||
+      error.code === "webhook_rejected"
+    ) {
+      return {
+        status: "missing-config",
+        code: error.code,
+        step: error.step,
+        reason: safePreparationError(error),
+      };
+    }
+    if (error.code === "local_server_unavailable" || error.code === "webhook_unreachable") {
+      return {
+        status: "offline",
+        code: error.code,
+        step: error.step,
+        reason: safePreparationError(error),
+      };
+    }
+    return {
+      status: "verification-error",
+      code: error.code,
+      step: error.step,
+      reason: safePreparationError(error),
+    };
+  }
+  return {
+    status: "verification-error",
+    code: "probe_failed",
+    step: "availability check",
+    reason: safePreparationError(
+      error,
+      `Could not check custom frontend availability for ${target}.`,
+    ),
+  };
+}
+
+export async function checkAvailability(
+  target: string | null,
+  options: { readonly force?: boolean } = {},
+): Promise<FrontendReadiness> {
+  if (!installed()) {
+    clearPollTimer();
+    activeTarget = null;
+    const next = idleReadiness();
+    setReadiness(next);
+    return next;
+  }
+
+  const currentIdentity = readIdentity();
+  if (!target) {
+    clearPollTimer();
+    checkSeq++;
+    activeTarget = null;
+    const next = idleReadiness(currentIdentity);
+    setReadiness(next);
+    return next;
+  }
+
+  if (
+    !options.force &&
+    currentIdentity &&
+    readinessState.target === target &&
+    readinessState.host === currentIdentity.host &&
+    readinessState.generation === currentIdentity.generation &&
+    (readinessState.status === "checking" || readinessState.status === "ready")
+  ) {
+    return readinessState;
+  }
+
+  clearPollTimer();
+  const seq = ++checkSeq;
+  activeTarget = target;
+
+  if (!isStableVersion(target)) {
+    const next: FrontendReadiness = {
+      status: "unsupported",
+      target,
+      host: currentIdentity?.host ?? null,
+      generation: currentIdentity?.generation ?? null,
+      mode: readinessState.mode,
+      distribution: readinessState.distribution,
+      revision: null,
+      code: "nightly_not_supported",
+      step: "release channel",
+      reason: `Nightly desktop build ${target} is not supported on a custom frontend. Only stable releases can be installed.`,
+      checkedAt: Date.now(),
+    };
+    setReadiness(next);
+    return next;
+  }
+
+  if (!currentIdentity) {
+    const next: FrontendReadiness = {
+      status: "missing-config",
+      target,
+      host: null,
+      generation: null,
+      mode: null,
+      distribution: null,
+      revision: null,
+      code: "missing_identity",
+      step: "frontend identity",
+      reason: "Custom frontend identity metadata is missing.",
+      checkedAt: Date.now(),
+    };
+    setReadiness(next);
+    return next;
+  }
+
+  const { host, generation } = currentIdentity;
+  if (!readHookPath(host)) {
+    const next: FrontendReadiness = {
+      status: "missing-config",
+      target,
+      host,
+      generation,
+      mode: null,
+      distribution: null,
+      revision: null,
+      code: "missing_hook",
+      step: "hook configuration",
+      reason:
+        "Frontend workflow hook is not configured. Open Settings → App (or press Ctrl+Alt+U) to configure it.",
+      checkedAt: Date.now(),
+    };
+    setReadiness(next);
+    return next;
+  }
+
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    const next: FrontendReadiness = {
+      status: "offline",
+      target,
+      host,
+      generation,
+      mode: readinessState.mode,
+      distribution: readinessState.distribution,
+      revision: null,
+      code: "browser_offline",
+      step: "network",
+      reason: `Offline. Cannot check custom frontend availability for ${target}.`,
+      checkedAt: Date.now(),
+    };
+    setReadiness(next);
+    schedulePoll(target, host, generation);
+    return next;
+  }
+
+  const sameIdentity = readinessState.host === host && readinessState.generation === generation;
+  setReadiness({
+    status: "checking",
+    target,
+    host,
+    generation,
+    mode: sameIdentity ? readinessState.mode : null,
+    distribution: sameIdentity ? readinessState.distribution : null,
+    revision: null,
+    code: null,
+    step: null,
+    reason: null,
+    checkedAt: sameIdentity && readinessState.target === target ? readinessState.checkedAt : null,
+  });
+
+  const isStillCurrent = () => {
+    const latest = readIdentity();
+    return (
+      seq === checkSeq &&
+      activeTarget === target &&
+      latest !== null &&
+      latest.host === host &&
+      latest.generation === generation
+    );
+  };
+
+  try {
+    const receipt = await request("probe", target);
+    if (!isStillCurrent()) return readinessState;
+    const { verifyProbeRun } = await import("./forkRun");
+    const outcome = await verifyProbeRun(receipt, isStillCurrent);
+    if (!outcome || !isStillCurrent()) return readinessState;
+
+    const next: FrontendReadiness = {
+      status: outcome.status,
+      target,
+      host,
+      generation,
+      mode: outcome.mode,
+      distribution: outcome.distribution,
+      revision: outcome.revision,
+      code: outcome.code,
+      step: outcome.step,
+      reason: outcome.detail ? safePreparationError(outcome.detail) : null,
+      checkedAt: Date.now(),
+    };
+    setReadiness(next);
+    if (
+      next.status === "pending" ||
+      next.status === "offline" ||
+      next.status === "verification-error"
+    ) {
+      schedulePoll(target, host, generation);
+    }
+    return next;
+  } catch (error) {
+    if (!isStillCurrent()) return readinessState;
+    const classified = classifyPreProbeError(error, target);
+    const next: FrontendReadiness = {
+      status: classified.status,
+      target,
+      host,
+      generation,
+      mode: sameIdentity ? readinessState.mode : null,
+      distribution: sameIdentity ? readinessState.distribution : null,
+      revision: null,
+      code: classified.code,
+      step: classified.step,
+      reason: classified.reason,
+      checkedAt: Date.now(),
+    };
+    setReadiness(next);
+    if (
+      next.status === "offline" ||
+      next.status === "verification-error" ||
+      next.code === "webhook_rejected"
+    ) {
+      schedulePoll(target, host, generation);
+    }
+    return next;
+  }
+}
+
+export async function refreshReadiness(
+  options: { readonly force?: boolean } = {},
+): Promise<FrontendReadiness> {
+  const bridge = installed();
+  if (!bridge) {
+    return checkAvailability(null);
+  }
+  try {
+    const state = await bridge.getUpdateState();
+    return await checkAvailability(resolveDesktopUpdateTarget(state), options);
+  } catch (error) {
+    const currentIdentity = readIdentity();
+    const next: FrontendReadiness = {
+      status: "verification-error",
+      target: activeTarget,
+      host: currentIdentity?.host ?? null,
+      generation: currentIdentity?.generation ?? null,
+      mode: readinessState.mode,
+      distribution: readinessState.distribution,
+      revision: null,
+      code: "update_state_error",
+      step: "desktop update state",
+      reason: safePreparationError(error, "Could not read desktop update state."),
+      checkedAt: Date.now(),
+    };
+    setReadiness(next);
+    return next;
+  }
+}
+
+export function startReadinessMonitor(): () => void {
+  if (monitorStop) return monitorStop;
+  const bridge = installed();
+  if (!bridge) return () => {};
+
+  let lastObservedTarget: string | null | undefined;
+  let lastObservedIdentity: string | null | undefined;
+  let disposed = false;
+
+  const handleState = (state: DesktopUpdateTargetLike | null | undefined) => {
+    if (disposed) return;
+    const target = resolveDesktopUpdateTarget(state);
+    const current = readIdentity();
+    const idKey = current ? `${current.host}:${current.generation}` : null;
+    if (target === lastObservedTarget && idKey === lastObservedIdentity) return;
+    lastObservedTarget = target;
+    lastObservedIdentity = idKey;
+    void checkAvailability(target, { force: true }).catch(() => undefined);
+  };
+
+  const unsubscribeUpdate =
+    typeof bridge.onUpdateState === "function" ? bridge.onUpdateState(handleState) : () => {};
+
+  const onOnline = () => {
+    if (disposed || !activeTarget) return;
+    if (readinessState.status === "offline" || readinessState.status === "pending") {
+      void checkAvailability(activeTarget, { force: true }).catch(() => undefined);
+    }
+  };
+  const onOffline = () => {
+    if (disposed || !activeTarget || readinessState.status === "ready") return;
+    const current = readIdentity();
+    setReadiness({
+      ...readinessState,
+      status: "offline",
+      target: activeTarget,
+      host: current?.host ?? readinessState.host,
+      generation: current?.generation ?? readinessState.generation,
+      code: "browser_offline",
+      step: "network",
+      reason: `Offline. Cannot check custom frontend availability for ${activeTarget}.`,
+      checkedAt: Date.now(),
+    });
+  };
+  const onStorage = (event: StorageEvent) => {
+    if (disposed) return;
+    const current = readIdentity();
+    if (current && event.key === key + current.host && activeTarget) {
+      void checkAvailability(activeTarget, { force: true }).catch(() => undefined);
+    }
+  };
+  window.addEventListener("online", onOnline);
+  window.addEventListener("offline", onOffline);
+  window.addEventListener("storage", onStorage);
+
+  let unsubscribeConnected = () => {};
+  const initialIdentity = readIdentity();
+  if (initialIdentity) {
+    void import("./forkRun")
+      .then((mod) => {
+        if (disposed || typeof mod.subscribeConnected !== "function") return;
+        unsubscribeConnected = mod.subscribeConnected(initialIdentity.host, () => {
+          if (disposed || !activeTarget) return;
+          if (readinessState.status === "offline" || readinessState.status === "idle") {
+            void checkAvailability(activeTarget, { force: true }).catch(() => undefined);
+          }
+        });
+      })
+      .catch(() => undefined);
+  }
+
+  void bridge
+    .getUpdateState()
+    .then((state) => handleState(state))
+    .catch(() => undefined);
+
+  monitorStop = () => {
+    disposed = true;
+    clearPollTimer();
+    unsubscribeUpdate();
+    unsubscribeConnected();
+    window.removeEventListener("online", onOnline);
+    window.removeEventListener("offline", onOffline);
+    window.removeEventListener("storage", onStorage);
+    monitorStop = null;
+  };
+  return monitorStop;
 }
 
 export async function beforeMain() {
@@ -174,7 +1183,7 @@ export async function beforeMain() {
     throw new Error("Activation timed out");
   } catch (error) {
     document.getElementById("boot-shell")?.replaceChildren(panel);
-    message.textContent = String(error) + " " + recovery;
+    message.textContent = safePreparationError(error) + " " + recovery;
     return await new Promise<never>(() => {});
   }
 }
@@ -182,12 +1191,15 @@ export async function beforeMain() {
 let didMount = false;
 export async function mounted() {
   didMount = true;
-  if (!installed() || !localStorage.getItem(key + identity().host)) return;
-  const acknowledged = key + "/healthy/" + identity().generation;
+  if (!installed()) return;
+  startReadinessMonitor();
+  const current = readIdentity();
+  if (!current || !readHookPath(current.host)) return;
+  const acknowledged = key + "/healthy/" + current.generation;
   if (localStorage.getItem(acknowledged)) return;
   const { connected } = await import("./forkRun");
   for (let i = 0; i < 80; i++) {
-    if (connected(identity().host)) {
+    if (connected(current.host)) {
       const receipt = await request("healthy", version);
       const { verifyRun } = await import("./forkRun");
       try {
@@ -202,55 +1214,143 @@ export async function mounted() {
   }
 }
 
+function showVerificationFailureDialog(target: string, step: string | null, reason: string) {
+  const modal = createStyledDialog({
+    kind: "failure",
+    role: "alertdialog",
+    title: `Could not verify custom frontend for ${target}`,
+    body: reason,
+    step: step ? `Failed verification step: ${step}` : null,
+    note: "Your current desktop and custom frontend were left unchanged. Retry from Settings → App, or switch to the bundled frontend in recovery settings (Settings → App or View → Restore Bundled Frontend).",
+  });
+  const stay = modal.makeButton("Stay on this version", "primary", () => modal.dialog.close());
+  modal.open(stay);
+  return modal.dialog;
+}
+
 export async function prepare(expected?: string) {
   const bridge = installed();
   if (!bridge) return expected;
   const state = await bridge.getUpdateState();
   const target = state.downloadedVersion;
-  if (!target || (expected && expected !== target))
-    throw new Error("Desktop download changed. Retry.");
-  const dialog = document.createElement("dialog");
-  const cancel = document.createElement("button");
-  cancel.textContent = "Cancel restart";
-  cancel.onclick = () => dialog.close();
-  dialog.append("Preparing frontend for " + target + "… ", cancel);
-  document.body.append(dialog);
-  dialog.showModal();
+  if (!target || (expected && expected !== target)) {
+    throw makeFrontendError("Desktop download changed. Retry.", "target_changed", "target check");
+  }
+  if (!isStableVersion(target)) {
+    throw makeFrontendError(
+      `Nightly desktop build ${target} is not supported on a custom frontend.`,
+      "nightly_not_supported",
+      "release channel",
+    );
+  }
+  const current = readIdentity();
+  if (!current) {
+    throw makeFrontendError(
+      "Custom frontend identity metadata is missing.",
+      "missing_identity",
+      "frontend identity",
+    );
+  }
+  if (!readHookPath(current.host)) {
+    throw makeFrontendError(
+      "Frontend workflow hook is not configured. Open Settings → App (or press Ctrl+Alt+U) to configure it.",
+      "missing_hook",
+      "hook configuration",
+    );
+  }
+
+  // Enforce verified readiness for this exact target and active identity before preparing.
+  if (!isInstallReady(state, readinessState)) {
+    const sameContext =
+      readinessState.target === target &&
+      readinessState.host === current.host &&
+      readinessState.generation === current.generation;
+    const checked =
+      sameContext && readinessState.status !== "idle" && readinessState.status !== "checking"
+        ? readinessState
+        : await checkAvailability(target, { force: true });
+    if (!isInstallReady(state, checked)) {
+      throw makeFrontendError(
+        describeReadinessGate(target, checked),
+        checked.code ?? "not_ready",
+        checked.step ?? "readiness gate",
+      );
+    }
+  }
+
+  let cancelled = false;
+  const modal = createStyledDialog({
+    kind: "progress",
+    role: "dialog",
+    title: `Preparing custom frontend for ${target}`,
+    body: "Verifying the published build before restarting…",
+    onCancel: () => {
+      cancelled = true;
+    },
+  });
+  const cancelBtn = modal.makeButton("Cancel restart", "secondary", () => {
+    cancelled = true;
+    modal.dialog.close();
+  });
+  modal.open(cancelBtn);
+
   try {
     const run = await request("prepare", target);
-    dialog.prepend("Workflow " + run.runId + " · ");
+    if (cancelled || !modal.dialog.open) {
+      throw makeFrontendError("Restart cancelled", "cancelled", "cancelled", true);
+    }
+    modal.body.textContent = `Verifying build for ${target} (Workflow ${run.runId})…`;
     const { verifyRun } = await import("./forkRun");
-    await verifyRun(run, () => dialog.open);
-    if ((await bridge.getUpdateState()).downloadedVersion !== target || !dialog.open)
-      throw new Error("Desktop download changed. Retry.");
+    await verifyRun(run, () => !cancelled && modal.dialog.open);
+    if (cancelled || !modal.dialog.open) {
+      throw makeFrontendError("Restart cancelled", "cancelled", "cancelled", true);
+    }
+    const latestState = await bridge.getUpdateState();
+    if (cancelled || !modal.dialog.open) {
+      throw makeFrontendError("Restart cancelled", "cancelled", "cancelled", true);
+    }
+    if (latestState.downloadedVersion !== target) {
+      throw makeFrontendError(
+        "Desktop download changed. Retry.",
+        "target_changed",
+        "target recheck",
+      );
+    }
     return target;
   } catch (error) {
-    // Restore reloads the window. Leave installation to the stock update flow.
-    if (dialog.open && bridge.restoreBundledFrontend) {
-      dialog.close();
-      const fallback = document.createElement("dialog");
-      const stay = document.createElement("button");
-      stay.textContent = "Stay on this version";
-      stay.onclick = () => fallback.close();
-      const restore = document.createElement("button");
-      restore.textContent = "Switch to bundled frontend";
-      restore.onclick = () => {
-        fallback.close();
-        void bridge.restoreBundledFrontend?.();
-      };
-      fallback.onclose = () => fallback.remove();
-      fallback.append(
-        "Could not verify the frontend for " +
-          target +
-          ". Switching reloads this window. Install the update from the bundled frontend.",
-        stay,
-        restore,
-      );
-      document.body.append(fallback);
-      fallback.showModal();
+    const wasCancelled = cancelled || !modal.dialog.open || isPreparationCancelled(error);
+    if (modal.dialog.open) modal.dialog.close();
+    if (wasCancelled) {
+      throw makeFrontendError("Restart cancelled", "cancelled", "cancelled", true, error);
     }
-    throw error;
+    const step = isFrontendError(error)
+      ? error.step
+      : error && typeof error === "object" && "step" in error && typeof error.step === "string"
+        ? error.step
+        : "frontend verification";
+    const code = isFrontendError(error)
+      ? error.code
+      : error && typeof error === "object" && "code" in error && typeof error.code === "string"
+        ? error.code
+        : "verification_failed";
+    const reason = safePreparationError(error, `Could not verify custom frontend for ${target}.`);
+    setReadiness({
+      status: "verification-error",
+      target,
+      host: current.host,
+      generation: current.generation,
+      mode: readinessState.mode,
+      distribution: readinessState.distribution,
+      revision: null,
+      code,
+      step,
+      reason,
+      checkedAt: Date.now(),
+    });
+    showVerificationFailureDialog(target, step, reason);
+    throw makeFrontendError(reason, code, step, false, error);
   } finally {
-    dialog.remove();
+    if (modal.dialog.open) modal.dialog.close();
+    modal.dialog.remove();
   }
 }

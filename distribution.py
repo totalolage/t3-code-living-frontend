@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -17,13 +18,31 @@ from starter import (
     PIN,
     RECIPE,
     STEPS,
-    exchange,
     digest,
+    exchange,
+    is_stable,
     read,
     require,
     save,
     validate,
 )
+
+
+class ReleaseNotPublishedError(ValueError):
+    code = "release_not_published"
+    step = "release lookup"
+
+
+class IncompleteReleaseAssetsError(ValueError):
+    code = "incomplete_release_assets"
+    step = "release assets"
+
+
+class ManifestVerificationError(ValueError):
+    def __init__(self, message, code, step):
+        super().__init__(message)
+        self.code = code
+        self.step = step
 
 
 def repository(name):
@@ -102,11 +121,96 @@ def fetch(url, limit, destination):
                 out.write(chunk)
 
 
+def release_assets_complete(row, *, private=False):
+    if "assets" not in row:
+        return not private
+    assets = row.get("assets")
+    if not isinstance(assets, list):
+        return False
+    by_name = {}
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        name = asset.get("name")
+        if name in ("frontend.json", "frontend.tar.gz"):
+            by_name.setdefault(name, []).append(asset)
+    for required_name in ("frontend.json", "frontend.tar.gz"):
+        matches = by_name.get(required_name, [])
+        if len(matches) != 1:
+            return False
+        asset = matches[0]
+        if asset.get("state", "uploaded") != "uploaded":
+            return False
+        size = asset.get("size", 1)
+        if type(size) is not int or size <= 0:
+            return False
+        if private:
+            asset_id = asset.get("id")
+            if type(asset_id) is not int or asset_id <= 0:
+                return False
+    return True
+
+
+def verify_manifest(m, repo, rev, target):
+    if not isinstance(m, dict):
+        raise ManifestVerificationError(
+            "Incompatible manifest format",
+            "invalid_manifest",
+            "manifest validation",
+        )
+    if m.get("repo") != repo:
+        raise ManifestVerificationError(
+            f"Incompatible manifest repository for {repo}",
+            "manifest_repo_mismatch",
+            "manifest repository",
+        )
+    if m.get("target") != target:
+        raise ManifestVerificationError(
+            f"Incompatible manifest target for {target}",
+            "manifest_target_mismatch",
+            "manifest target",
+        )
+    if m.get("revision") != rev:
+        raise ManifestVerificationError(
+            "Incompatible manifest revision",
+            "manifest_revision_mismatch",
+            "manifest revision",
+        )
+    base = m.get("base")
+    if (
+        not isinstance(base, str)
+        or not re.fullmatch("[0-9a-f]{40}", base)
+        or (target == FIRST and base != PIN)
+    ):
+        raise ManifestVerificationError(
+            "Incompatible manifest base commit",
+            "manifest_base_invalid",
+            "manifest base",
+        )
+    sha256 = m.get("sha256")
+    if not isinstance(sha256, str) or not re.fullmatch("[0-9a-f]{64}", sha256):
+        raise ManifestVerificationError(
+            "Incompatible manifest archive checksum",
+            "manifest_checksum_invalid",
+            "manifest checksum",
+        )
+    bundle_digest = m.get("digest")
+    if not isinstance(bundle_digest, str) or not re.fullmatch("[0-9a-f]{64}", bundle_digest):
+        raise ManifestVerificationError(
+            "Incompatible manifest bundle digest",
+            "manifest_digest_invalid",
+            "manifest digest",
+        )
+    return m
+
+
 def latest(repo, target, scratch, gh):
+    require(is_stable(target), "Custom frontend releases require a stable version")
     # GitHub does not list releases newest first, so compare creation times.
     prefix = f"frontend-v{target}-"
     listing = scratch / "releases.json"
     found = []
+    incomplete = []
     for page in range(1, 11):
         endpoint = f"repos/{repo}/releases?per_page=100&page={page}"
         if gh:
@@ -114,19 +218,217 @@ def latest(repo, target, scratch, gh):
         else:
             fetch(f"https://api.github.com/{endpoint}", 16 << 20, listing)
         rows = read(listing)
+        require(isinstance(rows, list), "Invalid release listing")
         for row in rows:
-            tag = row["tag_name"]
+            if not isinstance(row, dict):
+                continue
+            tag = row.get("tag_name")
             if (
-                not row["draft"]
+                not row.get("draft")
+                and not row.get("prerelease")
+                and isinstance(tag, str)
                 and tag.startswith(prefix)
                 and re.fullmatch("[a-f0-9]{40}", tag[len(prefix) :])
             ):
-                found.append((str(row.get("created_at") or ""), tag[len(prefix) :], row))
+                entry = (str(row.get("created_at") or ""), tag[len(prefix) :], row)
+                if release_assets_complete(row, private=bool(gh)):
+                    found.append(entry)
+                else:
+                    incomplete.append(entry)
         if len(rows) < 100:
             break
-    require(found, f"No published frontend for {target} in {repo}")
+    if not found:
+        if incomplete:
+            raise IncompleteReleaseAssetsError(
+                f"Missing or invalid release assets for {target} in {repo}"
+            )
+        raise ReleaseNotPublishedError(f"No published frontend for {target} in {repo}")
     _, rev, row = max(found, key=lambda item: item[0])
     return rev, row
+
+
+def fetch_asset(repo, tag, release, path, limit, gh):
+    if not gh:
+        url = f"https://github.com/{repo}/releases/download/{tag}/{path.name}"
+        return fetch(url, limit, path)
+    ids = [a["id"] for a in release.get("assets", []) if a["name"] == path.name]
+    require(
+        len(ids) == 1 and type(ids[0]) is int and ids[0] > 0,
+        f"Missing or invalid release asset {path.name}",
+    )
+    endpoint = f"repos/{repo}/releases/assets/{ids[0]}"
+    private_fetch(gh, endpoint, limit, path, binary=True)
+
+
+def probe(install, req, guard):
+    target = req["target"]
+    raw_repo = install.config.get("distribution")
+    try:
+        repo = repository(raw_repo)
+    except (TypeError, ValueError):
+        return {
+            **req,
+            "ok": False,
+            "status": "error",
+            "code": "invalid_configuration",
+            "step": "configuration",
+            "mode": "distribution",
+            "distribution": None,
+            "detail": "Configured frontend distribution repository is invalid.",
+        }
+    base_reply = {**req, "mode": "distribution", "distribution": repo}
+    if not is_stable(target):
+        return {
+            **base_reply,
+            "ok": False,
+            "status": "unsupported",
+            "code": "nightly_not_supported",
+            "step": "release channel",
+            "detail": f"Nightly desktop release {target} is not supported on a custom frontend.",
+        }
+    gh = install.config.get("private_gh")
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = Path(tmp)
+        try:
+            rev, release = latest(repo, target, scratch, gh)
+        except ReleaseNotPublishedError:
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "pending",
+                "code": "release_not_published",
+                "step": "release lookup",
+                "detail": f"No published stable frontend build for {target} in {repo} yet.",
+            }
+        except IncompleteReleaseAssetsError:
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "error",
+                "code": "incomplete_release_assets",
+                "step": "release assets",
+                "detail": f"Published frontend release for {target} in {repo} is missing required assets.",
+            }
+        except urllib.error.HTTPError as error:
+            if error.code in (408, 429) or error.code >= 500:
+                return {
+                    **base_reply,
+                    "ok": False,
+                    "status": "offline",
+                    "code": "network_unavailable",
+                    "step": "release lookup",
+                    "detail": f"Could not reach GitHub releases for {repo} right now.",
+                }
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "error",
+                "code": "distribution_unavailable",
+                "step": "release lookup",
+                "detail": f"Could not access releases for {repo} (HTTP {error.code}).",
+            }
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "offline",
+                "code": "network_unavailable",
+                "step": "release lookup",
+                "detail": f"Offline or unable to reach GitHub releases for {repo}.",
+            }
+        except ValueError as error:
+            message = str(error)
+            if "GitHub CLI" in message:
+                return {
+                    **base_reply,
+                    "ok": False,
+                    "status": "offline",
+                    "code": "github_cli_unavailable",
+                    "step": "release lookup",
+                    "detail": f"Could not read GitHub releases for {repo}. Check network access and gh authentication.",
+                }
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "error",
+                "code": "invalid_release_listing",
+                "step": "release lookup",
+                "detail": f"Could not verify the release listing for {repo}.",
+            }
+        tag = f"frontend-v{target}-{rev}"
+        manifest = scratch / "frontend.json"
+        try:
+            fetch_asset(repo, tag, release, manifest, 16384, gh)
+            m = read(manifest)
+            verify_manifest(m, repo, rev, target)
+        except ManifestVerificationError as error:
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "error",
+                "code": error.code,
+                "step": error.step,
+                "detail": str(error),
+            }
+        except urllib.error.HTTPError as error:
+            if error.code in (408, 429) or error.code >= 500:
+                return {
+                    **base_reply,
+                    "ok": False,
+                    "status": "offline",
+                    "code": "network_unavailable",
+                    "step": "manifest download",
+                    "detail": f"Could not reach GitHub to download the frontend manifest for {target}.",
+                }
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "error",
+                "code": "missing_manifest",
+                "step": "manifest download",
+                "detail": f"Published release for {target} in {repo} is missing frontend.json.",
+            }
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "offline",
+                "code": "network_unavailable",
+                "step": "manifest download",
+                "detail": f"Offline or unable to download the frontend manifest for {target}.",
+            }
+        except ValueError as error:
+            message = str(error)
+            if "GitHub CLI" in message:
+                return {
+                    **base_reply,
+                    "ok": False,
+                    "status": "offline",
+                    "code": "github_cli_unavailable",
+                    "step": "manifest download",
+                    "detail": f"Could not download the frontend manifest for {repo}. Check network access and gh authentication.",
+                }
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "error",
+                "code": "invalid_manifest",
+                "step": "manifest download",
+                "detail": f"Could not verify the frontend manifest for {target} in {repo}.",
+            }
+        guard()
+        return {
+            **base_reply,
+            "ok": True,
+            "status": "ready",
+            "code": "ready",
+            "step": None,
+            "revision": rev,
+            "base": m["base"],
+            "digest": m["digest"],
+            "recipe": RECIPE,
+            "detail": None,
+        }
 
 
 def unpack(archive, dist):
@@ -173,28 +475,11 @@ def download(root, repo, target, gh=None):
         tree = root / ("release-" + key)
 
         def asset(path, limit):
-            if not gh:
-                url = f"https://github.com/{repo}/releases/download/{tag}/{path.name}"
-                return fetch(url, limit, path)
-            ids = [a["id"] for a in release.get("assets", []) if a["name"] == path.name]
-            require(
-                len(ids) == 1 and type(ids[0]) is int and ids[0] > 0,
-                f"Missing or invalid release asset {path.name}",
-            )
-            endpoint = f"repos/{repo}/releases/assets/{ids[0]}"
-            private_fetch(gh, endpoint, limit, path, binary=True)
+            return fetch_asset(repo, tag, release, path, limit, gh)
 
         manifest = scratch / "frontend.json"
         asset(manifest, 16384)
-        m = read(manifest)
-        require(
-            m["repo"] == repo
-            and m["revision"] == rev
-            and m["target"] == target
-            and re.fullmatch("[0-9a-f]{40}", m["base"])
-            and (target != FIRST or m["base"] == PIN),
-            "Incompatible manifest",
-        )
+        m = verify_manifest(read(manifest), repo, rev, target)
         try:
             valid = tree.is_dir() and digest(tree / "apps/web/dist") == m["digest"]
         except (OSError, ValueError):
