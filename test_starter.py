@@ -37,9 +37,10 @@ class UpdateReplay(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp)
-            hook = tree / update_replay.HOOK
-            hook.parent.mkdir(parents=True)
-            hook.write_text("missing the expected hook")
+            for path in update_replay.REWRITERS:
+                target = tree / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("missing the expected content")
             install = Mock()
             install.git.side_effect = [update_replay.CONFLICTS, "", "0" * 40, ""]
             self.assertFalse(update_replay.resolve_reviewed_conflicts(install, tree))
@@ -351,3 +352,35 @@ chmod +x node_modules/.bin/vp
         self.assertEqual(
             st.release("0.1.16-nightly.20261201.3"), "0.1.16-nightly.20261201.3"
         )
+
+    def test_source_probe_checks_without_building_or_mutating(self):
+        old_live = st.digest(self.app.live)
+        before_worktrees = list(self.root.glob("work-*"))
+        ready = self.app.step("probe", self.req("probe", "1.0.1"), os.getpid())
+        self.assertEqual(ready["status"], "ready")
+        self.assertEqual(ready["mode"], "source")
+        self.assertEqual(list(self.root.glob("work-*")), before_worktrees)
+        self.assertEqual(st.digest(self.app.live), old_live)
+
+        pending = self.app.step("probe", self.req("probe", "1.0.9"), os.getpid())
+        self.assertEqual(pending["status"], "pending")
+        self.assertEqual(pending["code"], "release_not_published")
+
+        nightly = self.app.step(
+            "probe", self.req("probe", "1.0.1-nightly.20261216.1"), os.getpid()
+        )
+        self.assertEqual(nightly["status"], "unsupported")
+        self.assertEqual(nightly["code"], "nightly_not_supported")
+
+        self.write("custom", "dirty")
+        dirty = self.app.step("probe", self.req("probe", "1.0.1"), os.getpid())
+        self.assertEqual(dirty["status"], "error")
+        self.assertEqual(dirty["step"], "source checkout")
+
+    def test_source_probe_offline_returns_offline_even_after_prior_resolve(self):
+        # Resolve 1.0.1 first so refs/frontend/releases/1.0.1 is pinned.
+        self.app.resolve("1.0.1")
+        with patch.object(st, "UPSTREAM", (self.root / "unreachable.git").as_uri()):
+            offline = self.app.step("probe", self.req("probe", "1.0.1"), os.getpid())
+        self.assertEqual(offline["status"], "offline")
+        self.assertEqual(offline["code"], "network_unavailable")

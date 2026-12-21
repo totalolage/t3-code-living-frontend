@@ -262,3 +262,211 @@ sys.stdout.buffer.write((out / name).read_bytes())
             with self.assertRaises(ValueError):
                 st.main(self.root, "releases", self.repo, "--privat")
         self.assertEqual(st.read(self.root / "config.json"), self.install.config)
+
+    def probe(self, target):
+        req = dict(
+            action="probe",
+            target=target,
+            host=self.host,
+            id=str(uuid.uuid4()),
+            generation=self.install.live_marker()["generation"],
+        )
+        return self.install.step("probe", req, os.getpid())
+
+    def test_probe_gating_lifecycle_no_release_parent_only_then_child_ready(self):
+        self.install.local("publish")
+        old_live = self.install.live_marker()
+        # 1. Desktop downloaded 1.0.1 while child repo only has 1.0.0.
+        pending = self.probe("1.0.1")
+        self.assertEqual(pending["status"], "pending")
+        self.assertEqual(pending["ok"], False)
+        self.assertEqual(pending["code"], "release_not_published")
+        self.assertEqual(pending["distribution"], self.repo)
+        self.assertEqual(self.install.live_marker(), old_live)
+        self.assertEqual(list(self.root.glob("prepared-*")), [])
+        self.assertEqual(list(self.root.glob("release-*")), [next(self.root.glob("release-*"))])
+
+        # 2. Parent-only manifest published under child tag must fail verification.
+        self.package("1.0.1")
+        manifest = self.out / "frontend.json"
+        st.save(manifest, st.read(manifest) | dict(repo="totalolage/t3-code-f8y-ui"))
+        parent_only = self.probe("1.0.1")
+        self.assertEqual(parent_only["status"], "error")
+        self.assertEqual(parent_only["ok"], False)
+        self.assertEqual(parent_only["code"], "manifest_repo_mismatch")
+        self.assertEqual(parent_only["step"], "manifest repository")
+
+        # 3. Matching verified child release appears (probe never downloads tarball).
+        self.package("1.0.1")
+        urls = []
+        orig = self.response
+
+        def spy(url, limit, path):
+            urls.append(url)
+            orig(url, limit, path)
+
+        self.fetch.side_effect = spy
+        ready = self.probe("1.0.1")
+        self.assertEqual(ready["status"], "ready")
+        self.assertEqual(ready["ok"], True)
+        self.assertEqual(ready["distribution"], self.repo)
+        self.assertEqual(ready["target"], "1.0.1")
+        self.assertEqual(ready["revision"], ci.REV)
+        self.assertEqual(ready["recipe"], st.RECIPE)
+        self.assertFalse(any(u.endswith("frontend.tar.gz") for u in urls))
+        self.assertEqual(self.install.live_marker(), old_live)
+        self.assertEqual(list(self.root.glob("prepared-*")), [])
+
+    def test_probe_rejects_nightly_prerelease_offline_and_incomplete_assets(self):
+        self.install.local("publish")
+        # Nightly target is never selected.
+        nightly = self.probe("1.0.1-nightly.20261216.1")
+        self.assertEqual(nightly["status"], "unsupported")
+        self.assertEqual(nightly["code"], "nightly_not_supported")
+        with self.assertRaisesRegex(ValueError, "stable"):
+            self.run_steps("prepare", "1.0.1-nightly.20261216.1")
+
+        # Prerelease GitHub release is ignored.
+        self.package("1.0.1")
+        self.fetch.side_effect = lambda url, limit, path: st.save(
+            path,
+            [
+                dict(
+                    tag_name=ci.tag("1.0.1"),
+                    draft=False,
+                    prerelease=True,
+                    assets=[
+                        dict(name="frontend.json", state="uploaded", size=100),
+                        dict(name="frontend.tar.gz", state="uploaded", size=100),
+                    ],
+                )
+            ],
+        )
+        self.assertEqual(self.probe("1.0.1")["status"], "pending")
+
+        # Incomplete release assets report distinct verification error.
+        self.fetch.side_effect = lambda url, limit, path: st.save(
+            path,
+            [
+                dict(
+                    tag_name=ci.tag("1.0.1"),
+                    draft=False,
+                    prerelease=False,
+                    assets=[dict(name="frontend.json", state="uploaded", size=100)],
+                )
+            ],
+        )
+        incomplete = self.probe("1.0.1")
+        self.assertEqual(incomplete["status"], "error")
+        self.assertEqual(incomplete["code"], "incomplete_release_assets")
+        self.assertEqual(incomplete["step"], "release assets")
+
+        # Offline network error returns distinct offline status.
+        self.fetch.side_effect = OSError("network down")
+        offline = self.probe("1.0.1")
+        self.assertEqual(offline["status"], "offline")
+        self.assertEqual(offline["code"], "network_unavailable")
+
+    def test_probe_private_gh_failure_returns_offline_without_leaking_diagnostics(self):
+        self.fake_gh()
+        st.main(self.root, "releases", self.repo, "--private")
+        self.install = st.Installation(self.root)
+        (self.out / "fail").touch()
+        result = self.probe("1.0.0")
+        self.assertEqual(result["status"], "offline")
+        self.assertEqual(result["code"], "github_cli_unavailable")
+        self.assertNotIn("private", result["detail"].lower())
+
+    def test_probe_treats_rate_limit_403_and_429_as_temporary_offline_with_retry_after(self):
+        import io
+        import time
+        import urllib.error
+        from email.message import Message
+
+        self.install.local("publish")
+        headers_403 = Message()
+        headers_403["X-RateLimit-Remaining"] = "0"
+        headers_403["X-RateLimit-Reset"] = str(int(time.time()) + 1200)
+        self.fetch.side_effect = urllib.error.HTTPError(
+            "https://api.github.com/repos/owner/project/releases",
+            403,
+            "Forbidden",
+            headers_403,
+            io.BytesIO(b'{"message":"API rate limit exceeded"}'),
+        )
+        limited_403 = self.probe("1.0.1")
+        self.assertEqual(limited_403["status"], "offline")
+        self.assertEqual(limited_403["code"], "rate_limited")
+        self.assertGreaterEqual(limited_403["retryAfterMs"], 1_000_000)
+
+        headers_429 = Message()
+        headers_429["Retry-After"] = "600"
+        self.fetch.side_effect = urllib.error.HTTPError(
+            "https://api.github.com/repos/owner/project/releases",
+            429,
+            "Too Many Requests",
+            headers_429,
+            io.BytesIO(b""),
+        )
+        limited_429 = self.probe("1.0.1")
+        self.assertEqual(limited_429["status"], "offline")
+        self.assertEqual(limited_429["code"], "rate_limited")
+        self.assertEqual(limited_429["retryAfterMs"], 600_000)
+
+        # Regular non-rate-limit 403 remains an access error.
+        headers_plain = Message()
+        headers_plain["X-RateLimit-Remaining"] = "50"
+        self.fetch.side_effect = urllib.error.HTTPError(
+            "https://api.github.com/repos/owner/project/releases",
+            403,
+            "Forbidden",
+            headers_plain,
+            io.BytesIO(b'{"message":"Resource not accessible"}'),
+        )
+        forbidden = self.probe("1.0.1")
+        self.assertEqual(forbidden["status"], "error")
+        self.assertEqual(forbidden["code"], "distribution_unavailable")
+
+    def test_latest_skips_incomplete_newer_release_and_picks_complete_older_release(self):
+        older, newer = "c" * 40, "d" * 40
+        ci.REV = older
+        self.package("1.0.1")
+        (self.out / f"{older}.json").write_bytes((self.out / "frontend.json").read_bytes())
+        (self.out / f"{older}.tar.gz").write_bytes((self.out / "frontend.tar.gz").read_bytes())
+        tags = {rev: f"frontend-v1.0.1-{rev}" for rev in (older, newer)}
+
+        def response(url, limit, path):
+            if url.startswith("https://api.github.com/"):
+                st.save(
+                    path,
+                    [
+                        dict(
+                            tag_name=tags[newer],
+                            draft=False,
+                            prerelease=False,
+                            created_at="2030-01-03",
+                            assets=[dict(name="frontend.json", state="uploaded", size=128)],
+                        ),
+                        dict(
+                            tag_name=tags[older],
+                            draft=False,
+                            prerelease=False,
+                            created_at="2030-01-02",
+                            assets=[
+                                dict(name="frontend.json", state="uploaded", size=128),
+                                dict(name="frontend.tar.gz", state="uploaded", size=256),
+                            ],
+                        ),
+                    ],
+                )
+                return
+            assert f"/{tags[older]}/" in url
+            suffix = ".json" if path.name == "frontend.json" else ".tar.gz"
+            shutil.copyfile(self.out / (older + suffix), path)
+
+        self.fetch.side_effect = response
+        probed = self.probe("1.0.1")
+        self.assertEqual(probed["status"], "ready")
+        self.assertEqual(probed["revision"], older)
+        prepared = self.run_steps("prepare", "1.0.1")
+        self.assertEqual(prepared["commit"], older)
