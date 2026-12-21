@@ -37,9 +37,10 @@ class UpdateReplay(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp)
-            hook = tree / update_replay.HOOK
-            hook.parent.mkdir(parents=True)
-            hook.write_text("missing the expected hook")
+            for path in update_replay.REWRITERS:
+                target = tree / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("missing the expected content")
             install = Mock()
             install.git.side_effect = [update_replay.CONFLICTS, "", "0" * 40, ""]
             self.assertFalse(update_replay.resolve_reviewed_conflicts(install, tree))

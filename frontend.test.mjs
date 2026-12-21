@@ -827,6 +827,7 @@ test("desktopUpdate.logic integration gates install offers and never invokes ins
     .replaceAll("import.meta.env.T3CODE_DESKTOP_UPDATE_REPOSITORY", "undefined");
   view.context.msg = (s, ...vals) => (Array.isArray(s) ? String.raw(s, ...vals) : s);
   view.context.m = x => String(x);
+  view.context.mSource = x => String(x);
   view.context.desktopUpdateChannelOf = v => (v.includes("nightly") ? "nightly" : "latest");
   view.context.desktopTrackMismatchText = () => "track mismatch";
   view.context.channelSwitchLabel = c => c;
@@ -976,12 +977,16 @@ if (process.env.FRONTEND_TEST_SRC) {
       const events = [];
       const summaries = [];
       const failedServer = { label: "remote", outcome: { status: "failed" } };
+      const forkHelpers = renderer().context;
       const start = hook.indexOf("run: async (");
       const end = hook.lastIndexOf("  };");
       assert.ok(start >= 0 && end > start);
       const run = vm.runInNewContext(stripTypeScriptTypes("({" + hook.slice(start, end) + "}).run"), {
         providers: { machines: [] }, servers: [], localUpdateVersion, channelSwitch,
         installed: () => true,
+        isStableVersion: forkHelpers.isStableVersion,
+        isPreparationCancelled: forkHelpers.isPreparationCancelled,
+        safePreparationError: forkHelpers.safePreparationError,
         prepare: async expected => {
           events.push(["prepare", expected]);
           return prepare ? prepare(expected) : (expected ?? "1.0.2");
@@ -1067,6 +1072,49 @@ if (process.env.FRONTEND_TEST_SRC) {
         /Could not download update/,
       );
       assert.deepEqual(events, [["download"]]);
+    });
+
+    test("replayed v0.1.17 hook rejects nightly switches, stays quiet on cancel, and sanitizes preparation errors", async () => {
+      const nightly = makeRun({
+        channelSwitch: { channel: "nightly", version: "0.1.17-nightly.20261216.6339" },
+      });
+      await assert.rejects(
+        nightly.run({
+          installLocal: async () => true,
+        }),
+        /Nightly desktop updates are not supported/,
+      );
+      assert.deepEqual(nightly.events, []);
+
+      const forkHelpers = renderer().context;
+      const cancelled = makeRun({
+        localUpdateVersion: "1.0.1",
+        prepare: async () => {
+          throw forkHelpers.makeFrontendError("Cancelled", "cancelled", null, true);
+        },
+      });
+      await cancelled.run({
+        installLocal: async () => true,
+      });
+      assert.deepEqual(cancelled.events, [["prepare", "1.0.1"]]);
+
+      const leaked = makeRun({
+        localUpdateVersion: "1.0.1",
+        prepare: async () => {
+          throw new Error("POST /api/hooks/wf-frontend-v1.update/supersecret failed with ghp_secret123456");
+        },
+      });
+      await assert.rejects(
+        leaked.run({
+          installLocal: async () => true,
+        }),
+        err => {
+          assert.doesNotMatch(err.message, /supersecret/);
+          assert.doesNotMatch(err.message, /\/api\/hooks\//);
+          assert.doesNotMatch(err.message, /ghp_/);
+          return true;
+        },
+      );
     });
   }
 }
