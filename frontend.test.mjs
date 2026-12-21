@@ -1118,3 +1118,29 @@ if (process.env.FRONTEND_TEST_SRC) {
     });
   }
 }
+
+test("ipd.ts.in formats RepositoryInfo using repo.full_name in worker.brief", () => {
+  const template = readFileSync(new URL("./ipd.ts.in", import.meta.url), "utf8")
+    .replace(/^import .*$/gm, "")
+    .replaceAll("__REPO_ID__", "1")
+    .replaceAll("__OWNER_ID__", "2");
+  let registered;
+  vm.runInNewContext(stripTypeScriptTypes(template), {
+    T3: {},
+    Effect: {},
+    Schema: {},
+    Option: {},
+    Duration: {},
+    Schedule: {},
+    registerPoolWorkflows(_globals, config) {
+      registered = config;
+    },
+  });
+  const text = registered.worker.brief({
+    repo: { id: 1, full_name: "totalolage/t3-code-f8y-ui", owner: { id: 2 } },
+    issue: 8,
+    branch: "issue-pool/issue-8",
+  });
+  assert.match(text, /^Investigate totalolage\/t3-code-f8y-ui issue #8 on issue-pool\/issue-8\./);
+  assert.doesNotMatch(text, /\[object Object\]/);
+});
