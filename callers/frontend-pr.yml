@@ -1,0 +1,12 @@
+name: Frontend PR checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  cascade:
+    uses: totalolage/t3-code-living-frontend/.github/workflows/frontend-pr.yml@main

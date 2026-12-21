@@ -152,6 +152,11 @@ class Layers(unittest.TestCase):
                 "uses: totalolage/t3-code-living-frontend/.github/workflows/frontend-release.yml@main",
                 caller,
             )
+            pr_caller = (project / ".github/workflows/frontend-pr.yml").read_text()
+            self.assertIn(
+                "uses: totalolage/t3-code-living-frontend/.github/workflows/frontend-pr.yml@main",
+                pr_caller,
+            )
         old = (self.work / "workflow.ts").read_bytes()
         (self.root / "workflow.ts").write_bytes(old + b"// new upstream tool")
         commit(self.root)

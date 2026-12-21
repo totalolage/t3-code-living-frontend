@@ -438,3 +438,30 @@ class Releases(unittest.TestCase):
         ]:
             self.assertIn(fragment, args[-1])
         self.assertNotIn("@someone", args[-1])
+
+    def test_pr_target_and_prepare(self):
+        self.gh.return_value = self.latest("v0.1.17")
+        self.assertEqual(ci.pr_target(), "0.1.17")
+        with patch.object(ci, "parent_targets", return_value={"0.1.9", "0.1.17", "0.1.16"}):
+            self.assertEqual(ci.pr_target(), "0.1.17")
+        with patch.object(ci, "parent_targets", return_value=set()):
+            with self.assertRaisesRegex(ValueError, "No published parent release"):
+                ci.pr_target()
+        output = self.root / "github-output"
+        with (
+            patch.dict(os.environ, GITHUB_OUTPUT=str(output)),
+            patch.object(ci, "pr_target", return_value="0.1.17"),
+            patch.object(ci, "prepare") as prepare,
+        ):
+            ci.pr_prepare()
+        prepare.assert_called_once_with("0.1.17")
+        self.assertEqual(output.read_text().splitlines(), ["target=0.1.17"])
+
+
+class GhHelper(unittest.TestCase):
+    def test_gh_token_override_scopes_env(self):
+        with patch.object(ci.subprocess, "check_output", return_value="ok\n") as run:
+            self.assertEqual(ci.gh("api", "user"), "ok")
+            self.assertIsNone(run.call_args.kwargs["env"])
+            self.assertEqual(ci.gh("api", "user", token="secret-token"), "ok")
+            self.assertEqual(run.call_args.kwargs["env"]["GH_TOKEN"], "secret-token")

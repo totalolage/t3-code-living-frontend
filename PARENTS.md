@@ -3,9 +3,12 @@
 A public or private child repository can follow a trusted public GitHub parent.
 Enable Actions and Issues in the child and set the Actions repository variable
 `FRONTEND_RELEASES=true`. Allow GitHub Actions to commit directly to main under
-your branch rules. If direct commits are prohibited, update the lock through
-your normal review process. No personal token or access to a private parent is
-required or supported by the parent resolver.
+your branch rules, or—when a `main` ruleset requires PR status checks for GitHub
+auto-merge—store a ruleset-bypass token (`Contents: write`) in the repository
+secret `PARENT_UPDATE_TOKEN` so the `finish` job can still commit validated lock
+updates directly to `main` while keeping bot issues authored by `github-actions[bot]`.
+No personal token or access to a private parent is required or supported by the
+parent resolver.
 
 Start with [the layer initializer](LAYERS.md). It installs the direct parent's
 pinned tools and creates the workflow entry points. Keep your own code in
@@ -38,7 +41,7 @@ git status --short
 git diff
 ```
 
-The child entry points call the reusable release and parent workflows on
+The child entry points call the reusable release, PR check, and parent workflows on
 `totalolage/t3-code-living-frontend@main`. Shared job changes take effect on
 the next run, independently of lock updates. Every job checks out its own
 workflow revision using GitHub.com’s `job.workflow_sha` and runs the matching
@@ -46,7 +49,9 @@ orchestration scripts from that checkout. The caller stays in a separate
 directory and supplies the layer, tests, lock and release identity. This lets
 a new job use a new command while upgrading an older child. Only use this setup if you trust
 that repository with the child checkout and the declared write permissions.
-No additional repository secrets are inherited. Allow public reusable workflows
+No additional repository secrets are inherited except the optional
+`PARENT_UPDATE_TOKEN` passed explicitly to the `finish` job of
+`frontend-parent.yml` (never to the read-only `build` job). Allow public reusable workflows
 in your Actions policy. The tiny local trigger files, their permission ceilings,
 the executable CLI shim and repository settings remain local. Changes to
 those entry points require a separate migration. A repository update does

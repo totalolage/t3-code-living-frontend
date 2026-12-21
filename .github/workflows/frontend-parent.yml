@@ -2,6 +2,9 @@ name: Frontend parent updates
 
 on:
   workflow_call:
+    secrets:
+      PARENT_UPDATE_TOKEN:
+        required: false
   schedule:
     - cron: '9 * * * *'
   workflow_dispatch:
@@ -39,6 +42,7 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT_TOKEN: ${{ secrets.PARENT_UPDATE_TOKEN }}
           IPD_LABEL: ${{ vars.FRONTEND_IPD_LABEL }}
         run: python3 ../orchestration/parent_ci.py plan
 
@@ -101,5 +105,6 @@ jobs:
           BUILD_RESULT: ${{ needs.build.result }}
           DIAGNOSTIC: ${{ needs.build.outputs.diagnostic }}
           GH_TOKEN: ${{ github.token }}
+          COMMIT_TOKEN: ${{ secrets.PARENT_UPDATE_TOKEN }}
           IPD_LABEL: ${{ vars.FRONTEND_IPD_LABEL }}
         run: python3 ../orchestration/parent_ci.py finish

@@ -1,0 +1,43 @@
+name: Frontend PR checks
+
+on:
+  workflow_call:
+  pull_request:
+    branches: [main]
+
+defaults:
+  run:
+    working-directory: implementation
+
+permissions: {}
+concurrency:
+  group: frontend-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: implementation
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: orchestration
+          persist-credentials: false
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ../orchestration/ci_release.py pr-prepare
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.prepare.outputs.node }}
+      - env:
+          TARGET: ${{ steps.prepare.outputs.target }}
+        run: python3 ../orchestration/ci_release.py build

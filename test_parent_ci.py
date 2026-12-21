@@ -45,6 +45,7 @@ class ParentUpdates(unittest.TestCase):
         self.data = b"new lock\n"
         self.issues = []
         self.writes = []
+        self.tokens = []
         self.manifest = self.enterContext(
             patch.object(
                 parent.layers, "manifest", return_value={"extends": "public/parent"}
@@ -59,7 +60,9 @@ class ParentUpdates(unittest.TestCase):
         (root / "frontend.lock").write_bytes(self.data)
         return True
 
-    def gh(self, *args, payload=None):
+    def gh(self, *args, payload=None, token=None):
+        if token is not None:
+            self.tokens.append((args[:2], token))
         if payload:
             self.request = json.loads(payload)
         if args[:2] == ("api", "repos/private/child/commits/main"):
@@ -273,6 +276,16 @@ class ParentUpdates(unittest.TestCase):
         ):
             parent.finish()
         self.assertFalse(self.writes)
+
+    def test_commit_token_used_only_for_branch_commit(self):
+        os.environ["BUILD_RESULT"] = "failure"
+        self.schedule()
+        parent.finish()
+        os.environ["BUILD_RESULT"] = "success"
+        with patch.dict(os.environ, COMMIT_TOKEN="bypass-token"):
+            parent.finish()
+        self.assertEqual(self.tokens, [(("api", "graphql"), "bypass-token")])
+        self.assertEqual(self.writes[-1][:3], ("issue", "close", "42"))
 
 
 class LockCandidate(unittest.TestCase):
