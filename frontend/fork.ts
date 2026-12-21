@@ -4,7 +4,8 @@ const key = "frontend-v1";
 const recovery = "Retry or use View → Restore Bundled Frontend.";
 const HOOK_PATH_RE = /^\/api\/hooks\/wf-frontend-v1\.update\/[\w-]+$/;
 const STABLE_VERSION_RE = /^[0-9]{1,8}(?:\.[0-9]{1,8}){2}$/;
-const POLL_INTERVAL_MS = 60_000;
+// Back off across waiting polls so unauthenticated public GitHub API checks stay well under 60 req/hr.
+const POLL_BACKOFF_MS = [5 * 60_000, 10 * 60_000, 15 * 60_000, 30 * 60_000] as const;
 const DIALOG_STYLE_ID = "frontend-v1-dialog-style";
 
 const delay = () => new Promise<void>((resolve) => window.setTimeout(resolve, 1500));
@@ -122,14 +123,32 @@ export function safePreparationError(
   return sanitized || fallback;
 }
 
+const customFrontendCache = new WeakMap<object, boolean>();
+
 export function installed() {
   if (!import.meta.env.PROD || typeof window === "undefined") return undefined;
   const bridge = window.desktopBridge;
   if (!bridge) return undefined;
-  if (typeof bridge.isCustomFrontend === "function" && !bridge.isCustomFrontend()) {
-    return undefined;
+  if (typeof bridge.isCustomFrontend === "function") {
+    let cached = customFrontendCache.get(bridge);
+    if (cached === undefined) {
+      cached = bridge.isCustomFrontend();
+      customFrontendCache.set(bridge, cached);
+    }
+    if (!cached) return undefined;
   }
   return bridge;
+}
+
+export function isDownloadedInstallState(
+  state: DesktopUpdateTargetLike | null | undefined,
+): boolean {
+  return Boolean(
+    state?.downloadedVersion &&
+    (state.status === "downloaded" ||
+      (state.status === "error" &&
+        (state.errorContext === null || state.errorContext === "install"))),
+  );
 }
 
 function readIdentity(): { readonly generation: string; readonly host: string } | null {
@@ -618,6 +637,7 @@ const readinessListeners = new Set<() => void>();
 let checkSeq = 0;
 let activeTarget: string | null = null;
 let pollTimer: number | null = null;
+let pollAttempts = 0;
 let monitorStop: (() => void) | null = null;
 
 function notifyReadiness() {
@@ -642,9 +662,25 @@ function clearPollTimer() {
   }
 }
 
-function schedulePoll(target: string, host: string, generation: string) {
+function nextPollDelayMs(retryAfterMs?: number | null): number {
+  const index = Math.min(pollAttempts, POLL_BACKOFF_MS.length - 1);
+  const backoff = POLL_BACKOFF_MS[index] ?? POLL_BACKOFF_MS[POLL_BACKOFF_MS.length - 1]!;
+  pollAttempts = Math.min(pollAttempts + 1, POLL_BACKOFF_MS.length - 1);
+  if (typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    return Math.max(backoff, Math.min(Math.round(retryAfterMs), 3_600_000));
+  }
+  return backoff;
+}
+
+function schedulePoll(
+  target: string,
+  host: string,
+  generation: string,
+  retryAfterMs?: number | null,
+) {
   clearPollTimer();
   if (!installed()) return;
+  const delayMs = nextPollDelayMs(retryAfterMs);
   pollTimer = window.setTimeout(() => {
     pollTimer = null;
     const current = readIdentity();
@@ -656,8 +692,8 @@ function schedulePoll(target: string, host: string, generation: string) {
     ) {
       return;
     }
-    void checkAvailability(target, { force: true }).catch(() => undefined);
-  }, POLL_INTERVAL_MS);
+    void checkAvailability(target, { force: true, fromPoll: true }).catch(() => undefined);
+  }, delayMs);
 }
 
 export function getReadiness(): FrontendReadiness {
@@ -675,13 +711,8 @@ export function resolveDesktopUpdateTarget(
   state: DesktopUpdateTargetLike | null | undefined,
 ): string | null {
   if (!state) return null;
-  if (
-    state.downloadedVersion &&
-    (state.status === "downloaded" ||
-      (state.status === "error" &&
-        (state.errorContext === null || state.errorContext === "install")))
-  ) {
-    return state.downloadedVersion;
+  if (isDownloadedInstallState(state)) {
+    return state.downloadedVersion ?? null;
   }
   if (state.status === "available" && state.availableVersion) {
     return state.availableVersion;
@@ -804,10 +835,11 @@ function classifyPreProbeError(
 
 export async function checkAvailability(
   target: string | null,
-  options: { readonly force?: boolean } = {},
+  options: { readonly force?: boolean; readonly fromPoll?: boolean } = {},
 ): Promise<FrontendReadiness> {
   if (!installed()) {
     clearPollTimer();
+    pollAttempts = 0;
     activeTarget = null;
     const next = idleReadiness();
     setReadiness(next);
@@ -817,6 +849,7 @@ export async function checkAvailability(
   const currentIdentity = readIdentity();
   if (!target) {
     clearPollTimer();
+    pollAttempts = 0;
     checkSeq++;
     activeTarget = null;
     const next = idleReadiness(currentIdentity);
@@ -836,6 +869,14 @@ export async function checkAvailability(
   }
 
   clearPollTimer();
+  const sameContextBefore =
+    currentIdentity !== null &&
+    readinessState.target === target &&
+    readinessState.host === currentIdentity.host &&
+    readinessState.generation === currentIdentity.generation;
+  if (!options.fromPoll || !sameContextBefore) {
+    pollAttempts = 0;
+  }
   const seq = ++checkSeq;
   activeTarget = target;
 
@@ -961,12 +1002,14 @@ export async function checkAvailability(
       checkedAt: Date.now(),
     };
     setReadiness(next);
-    if (
+    if (next.status === "ready") {
+      pollAttempts = 0;
+    } else if (
       next.status === "pending" ||
       next.status === "offline" ||
       next.status === "verification-error"
     ) {
-      schedulePoll(target, host, generation);
+      schedulePoll(target, host, generation, outcome.retryAfterMs);
     }
     return next;
   } catch (error) {

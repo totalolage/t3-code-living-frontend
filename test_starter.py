@@ -375,3 +375,11 @@ chmod +x node_modules/.bin/vp
         dirty = self.app.step("probe", self.req("probe", "1.0.1"), os.getpid())
         self.assertEqual(dirty["status"], "error")
         self.assertEqual(dirty["step"], "source checkout")
+
+    def test_source_probe_offline_returns_offline_even_after_prior_resolve(self):
+        # Resolve 1.0.1 first so refs/frontend/releases/1.0.1 is pinned.
+        self.app.resolve("1.0.1")
+        with patch.object(st, "UPSTREAM", (self.root / "unreachable.git").as_uri()):
+            offline = self.app.step("probe", self.req("probe", "1.0.1"), os.getpid())
+        self.assertEqual(offline["status"], "offline")
+        self.assertEqual(offline["code"], "network_unavailable")

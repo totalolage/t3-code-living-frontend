@@ -376,3 +376,97 @@ sys.stdout.buffer.write((out / name).read_bytes())
         self.assertEqual(result["status"], "offline")
         self.assertEqual(result["code"], "github_cli_unavailable")
         self.assertNotIn("private", result["detail"].lower())
+
+    def test_probe_treats_rate_limit_403_and_429_as_temporary_offline_with_retry_after(self):
+        import io
+        import time
+        import urllib.error
+        from email.message import Message
+
+        self.install.local("publish")
+        headers_403 = Message()
+        headers_403["X-RateLimit-Remaining"] = "0"
+        headers_403["X-RateLimit-Reset"] = str(int(time.time()) + 1200)
+        self.fetch.side_effect = urllib.error.HTTPError(
+            "https://api.github.com/repos/owner/project/releases",
+            403,
+            "Forbidden",
+            headers_403,
+            io.BytesIO(b'{"message":"API rate limit exceeded"}'),
+        )
+        limited_403 = self.probe("1.0.1")
+        self.assertEqual(limited_403["status"], "offline")
+        self.assertEqual(limited_403["code"], "rate_limited")
+        self.assertGreaterEqual(limited_403["retryAfterMs"], 1_000_000)
+
+        headers_429 = Message()
+        headers_429["Retry-After"] = "600"
+        self.fetch.side_effect = urllib.error.HTTPError(
+            "https://api.github.com/repos/owner/project/releases",
+            429,
+            "Too Many Requests",
+            headers_429,
+            io.BytesIO(b""),
+        )
+        limited_429 = self.probe("1.0.1")
+        self.assertEqual(limited_429["status"], "offline")
+        self.assertEqual(limited_429["code"], "rate_limited")
+        self.assertEqual(limited_429["retryAfterMs"], 600_000)
+
+        # Regular non-rate-limit 403 remains an access error.
+        headers_plain = Message()
+        headers_plain["X-RateLimit-Remaining"] = "50"
+        self.fetch.side_effect = urllib.error.HTTPError(
+            "https://api.github.com/repos/owner/project/releases",
+            403,
+            "Forbidden",
+            headers_plain,
+            io.BytesIO(b'{"message":"Resource not accessible"}'),
+        )
+        forbidden = self.probe("1.0.1")
+        self.assertEqual(forbidden["status"], "error")
+        self.assertEqual(forbidden["code"], "distribution_unavailable")
+
+    def test_latest_skips_incomplete_newer_release_and_picks_complete_older_release(self):
+        older, newer = "c" * 40, "d" * 40
+        ci.REV = older
+        self.package("1.0.1")
+        (self.out / f"{older}.json").write_bytes((self.out / "frontend.json").read_bytes())
+        (self.out / f"{older}.tar.gz").write_bytes((self.out / "frontend.tar.gz").read_bytes())
+        tags = {rev: f"frontend-v1.0.1-{rev}" for rev in (older, newer)}
+
+        def response(url, limit, path):
+            if url.startswith("https://api.github.com/"):
+                st.save(
+                    path,
+                    [
+                        dict(
+                            tag_name=tags[newer],
+                            draft=False,
+                            prerelease=False,
+                            created_at="2030-01-03",
+                            assets=[dict(name="frontend.json", state="uploaded", size=128)],
+                        ),
+                        dict(
+                            tag_name=tags[older],
+                            draft=False,
+                            prerelease=False,
+                            created_at="2030-01-02",
+                            assets=[
+                                dict(name="frontend.json", state="uploaded", size=128),
+                                dict(name="frontend.tar.gz", state="uploaded", size=256),
+                            ],
+                        ),
+                    ],
+                )
+                return
+            assert f"/{tags[older]}/" in url
+            suffix = ".json" if path.name == "frontend.json" else ".tar.gz"
+            shutil.copyfile(self.out / (older + suffix), path)
+
+        self.fetch.side_effect = response
+        probed = self.probe("1.0.1")
+        self.assertEqual(probed["status"], "ready")
+        self.assertEqual(probed["revision"], older)
+        prepared = self.run_steps("prepare", "1.0.1")
+        self.assertEqual(prepared["commit"], older)

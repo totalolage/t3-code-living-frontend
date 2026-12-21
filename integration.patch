@@ -14,13 +14,14 @@ index bb68a57a..54a5b5fa 100644
    .catch((error: unknown) => {
      if (!chunkLoadState.reloadScheduled) showBootError(error);
 diff --git a/apps/web/src/components/desktopUpdate.logic.ts b/apps/web/src/components/desktopUpdate.logic.ts
-index ad7a5432..2f7a3553 100644
+index ad7a5432..4d841b76 100644
 --- a/apps/web/src/components/desktopUpdate.logic.ts
 +++ b/apps/web/src/components/desktopUpdate.logic.ts
-@@ -1,3 +1,11 @@
+@@ -1,3 +1,12 @@
 +import {
 +  describeReadinessGate,
 +  installed,
++  isDownloadedInstallState,
 +  isInstallReady,
 +  isStableVersion,
 +  prepare,
@@ -29,18 +30,19 @@ index ad7a5432..2f7a3553 100644
  import { desktopTrackMismatchText } from "@t3tools/client-runtime/state/server";
  import type {
    DesktopBridge,
-@@ -53,6 +61,7 @@ export function getDesktopUpdateReleaseHistoryUrl(
+@@ -53,20 +62,25 @@ export function getDesktopUpdateReleaseHistoryUrl(
  
  export function resolveDesktopUpdateButtonAction(
    state: DesktopUpdateState,
 +  readiness?: FrontendReadiness,
  ): DesktopUpdateButtonAction {
-   if (
-     state.downloadedVersion &&
-@@ -60,13 +69,22 @@ export function resolveDesktopUpdateButtonAction(
-       (state.status === "error" &&
-         (state.errorContext === null || state.errorContext === "install")))
-   ) {
+-  if (
+-    state.downloadedVersion &&
+-    (state.status === "downloaded" ||
+-      (state.status === "error" &&
+-        (state.errorContext === null || state.errorContext === "install")))
+-  ) {
++  if (isDownloadedInstallState(state)) {
 +    if (installed() && !isInstallReady(state, readiness)) {
 +      return "none";
 +    }
@@ -60,20 +62,13 @@ index ad7a5432..2f7a3553 100644
        return "download";
      }
    }
-@@ -114,7 +132,27 @@ export function getArm64IntelBuildWarningDescription(
+@@ -114,7 +128,20 @@ export function getArm64IntelBuildWarningDescription(
  export function getDesktopUpdateButtonTooltip(
    state: DesktopUpdateState,
    resolve: MessageResolver = m,
 +  readiness?: FrontendReadiness,
  ): string {
-+  if (
-+    installed() &&
-+    state.downloadedVersion &&
-+    (state.status === "downloaded" ||
-+      (state.status === "error" &&
-+        (state.errorContext === null || state.errorContext === "install"))) &&
-+    !isInstallReady(state, readiness)
-+  ) {
++  if (installed() && isDownloadedInstallState(state) && !isInstallReady(state, readiness)) {
 +    return describeReadinessGate(state.downloadedVersion, readiness);
 +  }
 +  if (
@@ -88,7 +83,7 @@ index ad7a5432..2f7a3553 100644
    if (
      state.notAppliedVersion !== undefined &&
      (state.status === "available" || state.status === "downloaded") &&
-@@ -193,7 +231,11 @@ export function getDesktopUpdateButtonTooltip(
+@@ -193,7 +220,11 @@ export function getDesktopUpdateButtonTooltip(
  export function getDesktopUpdateCardTitle(
    state: DesktopUpdateState,
    resolve: MessageResolver = m,
@@ -100,7 +95,7 @@ index ad7a5432..2f7a3553 100644
    if (
      state.errorContext === null &&
      state.notAppliedVersion !== getDesktopUpdateDownloadedVersion(state)
-@@ -201,7 +243,7 @@ export function getDesktopUpdateCardTitle(
+@@ -201,7 +232,7 @@ export function getDesktopUpdateCardTitle(
      if (state.status === "available") return resolve(msg("Update ready to download"));
      if (state.status === "downloaded") return resolve(msg("Update ready to install"));
    }
@@ -109,7 +104,7 @@ index ad7a5432..2f7a3553 100644
  }
  
  export function getDesktopUpdateInstallConfirmationMessage(
-@@ -246,7 +288,7 @@ export async function installDesktopUpdate(
+@@ -246,7 +277,7 @@ export async function installDesktopUpdate(
      if (awaitingFailure && state.errorContext === "install") reportFailure(state);
    });
    try {
@@ -119,36 +114,31 @@ index ad7a5432..2f7a3553 100644
        return result;
      }
 diff --git a/apps/web/src/components/settings/ConnectionsSettings.logic.ts b/apps/web/src/components/settings/ConnectionsSettings.logic.ts
-index 4bc44cba..e70c1d02 100644
+index 4bc44cba..070294f9 100644
 --- a/apps/web/src/components/settings/ConnectionsSettings.logic.ts
 +++ b/apps/web/src/components/settings/ConnectionsSettings.logic.ts
 @@ -30,6 +30,7 @@ import {
    type ServerAuthPolicy,
    type ServerDirectEndpoint,
  } from "@t3tools/contracts";
-+import { installed, isInstallReady } from "../../fork";
++import { installed, isDownloadedInstallState, isInstallReady } from "../../fork";
  import {
    getDesktopUpdateDownloadedVersion,
    resolveDesktopUpdateButtonAction,
-@@ -117,6 +118,16 @@ export function resolveLocalVersionStatusLabel(
+@@ -117,6 +118,11 @@ export function resolveLocalVersionStatusLabel(
        : resolve(msg("Downloading update"));
    }
    const action = resolveDesktopUpdateButtonAction(state);
-+  if (
-+    installed() &&
-+    state.downloadedVersion !== null &&
-+    (state.status === "downloaded" ||
-+      (state.status === "error" &&
-+        (state.errorContext === null || state.errorContext === "install"))) &&
-+    !isInstallReady(state)
-+  ) {
-+    return resolve(msg`Update ${{ version: state.downloadedVersion }} waiting for custom frontend`);
++  if (installed() && isDownloadedInstallState(state) && !isInstallReady(state)) {
++    return resolve(
++      msg`Update ${{ version: state.downloadedVersion ?? "" }} waiting for custom frontend`,
++    );
 +  }
    if (
      action === "install" ||
      state.status === "downloaded" ||
 diff --git a/apps/web/src/components/settings/SettingsPanels.tsx b/apps/web/src/components/settings/SettingsPanels.tsx
-index f6fa7382..a56b4e62 100644
+index f6fa7382..c3e3d2d6 100644
 --- a/apps/web/src/components/settings/SettingsPanels.tsx
 +++ b/apps/web/src/components/settings/SettingsPanels.tsx
 @@ -8,7 +8,17 @@ import { PRIVACY_POLICY_URL } from "../../legalLinks";
@@ -208,10 +198,11 @@ index f6fa7382..a56b4e62 100644
                title: gt`Could not install update`,
 -              description:
 +              description: safePreparationError(
-+                error,
                  error instanceof Error
                    ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-                   : gt`Install failed.`,
+-                  : gt`Install failed.`,
++                  : error,
++                gt`Install failed.`,
 +              ),
              }),
            );
@@ -395,7 +386,7 @@ index 7ed72cfa..3f5ed56f 100644
      />
    );
 diff --git a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
-index bf95ddc2..68e20b8b 100644
+index bf95ddc2..d65ae4b9 100644
 --- a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
 +++ b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
 @@ -3,7 +3,24 @@ import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
@@ -453,8 +444,8 @@ index bf95ddc2..68e20b8b 100644
        m(msg("Could not install update")),
 -      thrownErrorMessage(error, m) ?? m(msg("An unexpected error occurred.")),
 +      safePreparationError(
-+        error,
-+        thrownErrorMessage(error, m) ?? m(msg("An unexpected error occurred.")),
++        thrownErrorMessage(error, m) ?? error,
++        m(msg("An unexpected error occurred.")),
 +      ),
      );
      return false;
@@ -551,8 +542,8 @@ index bf95ddc2..68e20b8b 100644
 +            type: "error",
 +            title: gt`Could not update everything`,
 +            description: safePreparationError(
-+              error,
-+              thrownErrorMessage(error, m) ?? gt`An unexpected error occurred.`,
++              thrownErrorMessage(error, m) ?? error,
++              gt`An unexpected error occurred.`,
 +            ),
 +          }),
 +        );
@@ -588,7 +579,7 @@ index bf95ddc2..68e20b8b 100644
                      }
                    },
 diff --git a/apps/web/src/components/sidebar/useUpdateEverything.ts b/apps/web/src/components/sidebar/useUpdateEverything.ts
-index 22f56292..ec1b1791 100644
+index 22f56292..25d25741 100644
 --- a/apps/web/src/components/sidebar/useUpdateEverything.ts
 +++ b/apps/web/src/components/sidebar/useUpdateEverything.ts
 @@ -1,7 +1,18 @@
@@ -620,34 +611,48 @@ index 22f56292..ec1b1791 100644
      }) => {
        const localFailures: Array<string> = [];
        const reportLocalError: ReportLocalUpdateError = (title, description) => {
-@@ -178,8 +189,37 @@ export function useUpdateEverything(
+@@ -178,8 +189,51 @@ export function useUpdateEverything(
        const providerFailures = new Map<UpdateRunMachine["environmentId"], string>();
        const finishedServers: Array<{ label: string; outcome: ServerUpdateOutcome }> = [];
        try {
 +        let pinned: string | undefined;
 +        if (installLocal && installed()) {
-+          if (channelSwitch && channelSwitch.channel === "nightly") {
-+            throw new Error(
-+              resolve(msg("Nightly desktop updates are not supported on a custom frontend.")),
-+            );
-+          }
-+          if (downloadLocal && !(await downloadLocal(reportLocalError))) {
++          try {
++            if (channelSwitch && channelSwitch.channel === "nightly") {
++              throw new Error(
++                resolve(msg("Nightly desktop updates are not supported on a custom frontend.")),
++              );
++            }
++            if (downloadLocal && !(await downloadLocal(reportLocalError))) {
++              throw new Error(
++                safePreparationError(
++                  localFailures.join(" "),
++                  resolve(msg("Could not download the desktop update.")),
++                ),
++              );
++            }
++
++            pinned = await prepare(channelSwitch ? undefined : (localVersion ?? undefined));
++            if (
++              channelSwitch &&
++              (!pinned ||
++                !isStableVersion(pinned) ||
++                !acceptsTrackSwitchRelease(pinned, channelSwitch.channel, channelSwitch.version))
++            ) {
++              throw new Error(resolve(msg("Track download changed.")));
++            }
++          } catch (prepError) {
++            if (isPreparationCancelled(prepError)) {
++              setUpdateEverythingRun(() => null);
++              return;
++            }
 +            throw new Error(
 +              safePreparationError(
-+                localFailures.join(" "),
-+                resolve(msg("Could not download the desktop update.")),
++                prepError,
++                resolve(msg("Could not prepare the custom frontend update.")),
 +              ),
++              { cause: prepError },
 +            );
-+          }
-+
-+          pinned = await prepare(channelSwitch ? undefined : (localVersion ?? undefined));
-+          if (
-+            channelSwitch &&
-+            (!pinned ||
-+              !isStableVersion(pinned) ||
-+              !acceptsTrackSwitchRelease(pinned, channelSwitch.channel, channelSwitch.version))
-+          ) {
-+            throw new Error("Track download changed.");
 +          }
 +        }
 +        const remainingDownload = pinned ? undefined : downloadLocal;
@@ -659,7 +664,7 @@ index 22f56292..ec1b1791 100644
            updateProviders: async () => {
              const runs = await providers.updateAll({ quiet: true });
              const outcomes = runs.map((run) => {
-@@ -274,7 +314,7 @@ export function useUpdateEverything(
+@@ -274,7 +328,7 @@ export function useUpdateEverything(
                (run) => run && { ...run, phase: "installing", restartAt: null },
              );
              saveUpdateEverythingResult({ ...result(finishedServers), localVersion });
@@ -668,22 +673,14 @@ index 22f56292..ec1b1791 100644
              clearSavedUpdateEverythingResult();
            }
          }
-@@ -291,7 +331,14 @@ export function useUpdateEverything(
+@@ -291,6 +345,7 @@ export function useUpdateEverything(
          showUpdateEverythingResult(result(await Promise.all(outcome.servers)));
        } catch (error) {
          setUpdateEverythingRun(() => null);
--        throw error;
 +        if (isPreparationCancelled(error)) return;
-+        throw new Error(
-+          safePreparationError(
-+            error,
-+            resolve(msg("Could not prepare the custom frontend update.")),
-+          ),
-+          { cause: error },
-+        );
+         throw error;
        }
      },
-   };
 diff --git a/apps/web/src/lib/bootError.ts b/apps/web/src/lib/bootError.ts
 index 8010aa97..75f43bf5 100644
 --- a/apps/web/src/lib/bootError.ts

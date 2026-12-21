@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -260,6 +261,120 @@ def fetch_asset(repo, tag, release, path, limit, gh):
     private_fetch(gh, endpoint, limit, path, binary=True)
 
 
+def _rate_limit_retry_after_ms(error):
+    headers = getattr(error, "headers", None)
+    retry_after = headers.get("Retry-After") if headers else None
+    if retry_after:
+        try:
+            seconds = int(str(retry_after).strip())
+            if seconds > 0:
+                return min(max(seconds * 1000, 60_000), 3_600_000)
+        except ValueError:
+            pass
+    reset = headers.get("X-RateLimit-Reset") if headers else None
+    if reset:
+        try:
+            delta = int(str(reset).strip()) - int(time.time()) + 5
+            if delta > 0:
+                return min(max(delta * 1000, 60_000), 3_600_000)
+        except ValueError:
+            pass
+    return 15 * 60_000
+
+
+def _is_rate_limit_http_error(error):
+    if error.code == 429:
+        return True
+    if error.code != 403:
+        return False
+    headers = getattr(error, "headers", None)
+    if headers:
+        remaining = headers.get("X-RateLimit-Remaining")
+        if remaining is not None and str(remaining).strip() == "0":
+            return True
+        if headers.get("Retry-After"):
+            return True
+    try:
+        body = error.read(4096) if hasattr(error, "read") else b""
+        if isinstance(body, bytes):
+            body = body.decode("utf-8", errors="ignore")
+        return "rate limit" in str(body).lower()
+    except Exception:
+        return False
+
+
+def _classify_probe_exception(
+    base_reply,
+    error,
+    *,
+    repo,
+    target,
+    step,
+    http_error_code,
+    http_error_detail,
+    network_detail,
+    gh_detail,
+    invalid_code,
+    invalid_detail,
+):
+    if isinstance(error, urllib.error.HTTPError):
+        if _is_rate_limit_http_error(error):
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "offline",
+                "code": "rate_limited",
+                "step": step,
+                "retryAfterMs": _rate_limit_retry_after_ms(error),
+                "detail": f"GitHub API rate limit reached while checking {repo}. Waiting before retrying.",
+            }
+        if error.code == 408 or error.code >= 500:
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "offline",
+                "code": "network_unavailable",
+                "step": step,
+                "detail": network_detail,
+            }
+        return {
+            **base_reply,
+            "ok": False,
+            "status": "error",
+            "code": http_error_code,
+            "step": step,
+            "detail": http_error_detail(error.code),
+        }
+    if isinstance(error, (urllib.error.URLError, TimeoutError, OSError)):
+        return {
+            **base_reply,
+            "ok": False,
+            "status": "offline",
+            "code": "network_unavailable",
+            "step": step,
+            "detail": network_detail,
+        }
+    if isinstance(error, ValueError):
+        if "GitHub CLI" in str(error):
+            return {
+                **base_reply,
+                "ok": False,
+                "status": "offline",
+                "code": "github_cli_unavailable",
+                "step": step,
+                "detail": gh_detail,
+            }
+        return {
+            **base_reply,
+            "ok": False,
+            "status": "error",
+            "code": invalid_code,
+            "step": step,
+            "detail": invalid_detail,
+        }
+    raise error
+
+
 def probe(install, req, guard):
     target = req["target"]
     raw_repo = install.config.get("distribution")
@@ -309,52 +424,20 @@ def probe(install, req, guard):
                 "step": "release assets",
                 "detail": f"Published frontend release for {target} in {repo} is missing required assets.",
             }
-        except urllib.error.HTTPError as error:
-            if error.code in (408, 429) or error.code >= 500:
-                return {
-                    **base_reply,
-                    "ok": False,
-                    "status": "offline",
-                    "code": "network_unavailable",
-                    "step": "release lookup",
-                    "detail": f"Could not reach GitHub releases for {repo} right now.",
-                }
-            return {
-                **base_reply,
-                "ok": False,
-                "status": "error",
-                "code": "distribution_unavailable",
-                "step": "release lookup",
-                "detail": f"Could not access releases for {repo} (HTTP {error.code}).",
-            }
-        except (urllib.error.URLError, TimeoutError, OSError):
-            return {
-                **base_reply,
-                "ok": False,
-                "status": "offline",
-                "code": "network_unavailable",
-                "step": "release lookup",
-                "detail": f"Offline or unable to reach GitHub releases for {repo}.",
-            }
-        except ValueError as error:
-            message = str(error)
-            if "GitHub CLI" in message:
-                return {
-                    **base_reply,
-                    "ok": False,
-                    "status": "offline",
-                    "code": "github_cli_unavailable",
-                    "step": "release lookup",
-                    "detail": f"Could not read GitHub releases for {repo}. Check network access and gh authentication.",
-                }
-            return {
-                **base_reply,
-                "ok": False,
-                "status": "error",
-                "code": "invalid_release_listing",
-                "step": "release lookup",
-                "detail": f"Could not verify the release listing for {repo}.",
-            }
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+            return _classify_probe_exception(
+                base_reply,
+                error,
+                repo=repo,
+                target=target,
+                step="release lookup",
+                http_error_code="distribution_unavailable",
+                http_error_detail=lambda code: f"Could not access releases for {repo} (HTTP {code}).",
+                network_detail=f"Offline or unable to reach GitHub releases for {repo}.",
+                gh_detail=f"Could not read GitHub releases for {repo}. Check network access and gh authentication.",
+                invalid_code="invalid_release_listing",
+                invalid_detail=f"Could not verify the release listing for {repo}.",
+            )
         tag = f"frontend-v{target}-{rev}"
         manifest = scratch / "frontend.json"
         try:
@@ -370,52 +453,20 @@ def probe(install, req, guard):
                 "step": error.step,
                 "detail": str(error),
             }
-        except urllib.error.HTTPError as error:
-            if error.code in (408, 429) or error.code >= 500:
-                return {
-                    **base_reply,
-                    "ok": False,
-                    "status": "offline",
-                    "code": "network_unavailable",
-                    "step": "manifest download",
-                    "detail": f"Could not reach GitHub to download the frontend manifest for {target}.",
-                }
-            return {
-                **base_reply,
-                "ok": False,
-                "status": "error",
-                "code": "missing_manifest",
-                "step": "manifest download",
-                "detail": f"Published release for {target} in {repo} is missing frontend.json.",
-            }
-        except (urllib.error.URLError, TimeoutError, OSError):
-            return {
-                **base_reply,
-                "ok": False,
-                "status": "offline",
-                "code": "network_unavailable",
-                "step": "manifest download",
-                "detail": f"Offline or unable to download the frontend manifest for {target}.",
-            }
-        except ValueError as error:
-            message = str(error)
-            if "GitHub CLI" in message:
-                return {
-                    **base_reply,
-                    "ok": False,
-                    "status": "offline",
-                    "code": "github_cli_unavailable",
-                    "step": "manifest download",
-                    "detail": f"Could not download the frontend manifest for {repo}. Check network access and gh authentication.",
-                }
-            return {
-                **base_reply,
-                "ok": False,
-                "status": "error",
-                "code": "invalid_manifest",
-                "step": "manifest download",
-                "detail": f"Could not verify the frontend manifest for {target} in {repo}.",
-            }
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+            return _classify_probe_exception(
+                base_reply,
+                error,
+                repo=repo,
+                target=target,
+                step="manifest download",
+                http_error_code="missing_manifest",
+                http_error_detail=lambda _code: f"Published release for {target} in {repo} is missing frontend.json.",
+                network_detail=f"Offline or unable to download the frontend manifest for {target}.",
+                gh_detail=f"Could not download the frontend manifest for {repo}. Check network access and gh authentication.",
+                invalid_code="invalid_manifest",
+                invalid_detail=f"Could not verify the frontend manifest for {target} in {repo}.",
+            )
         guard()
         return {
             **base_reply,

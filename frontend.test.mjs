@@ -318,6 +318,7 @@ function renderer({
       isOnline = val;
       for (const fn of windowListeners.get(val ? "online" : "offline") ?? []) fn({});
     },
+    scheduledTimers,
     firePollTimers: () => {
       const pending = scheduledTimers.filter(t => !t.cleared && t.ms >= 10000);
       for (const t of pending) {
@@ -863,6 +864,107 @@ test("desktopUpdate.logic integration gates install offers and never invokes ins
     }),
     "none",
   );
+
+  // ConnectionsSettings passive label shows waiting when downloaded desktop is gated.
+  const connSrc = readFileSync(
+    process.env.FRONTEND_TEST_SRC + "/components/settings/ConnectionsSettings.logic.ts",
+    "utf8",
+  );
+  const labelFnMatch = connSrc.match(
+    /export function resolveLocalVersionStatusLabel[\s\S]*?\n\}/,
+  );
+  assert.ok(labelFnMatch, "Expected resolveLocalVersionStatusLabel in ConnectionsSettings.logic.ts");
+  vm.runInContext(
+    stripTypeScriptTypes(labelFnMatch[0]).replaceAll("export ", ""),
+    view.context,
+  );
+  assert.match(view.context.resolveLocalVersionStatusLabel(state), /waiting for custom frontend/i);
+
+  // Update Everything excludes the desktop when custom frontend is pending, leaving unrelated updates usable.
+  const action = view.context.resolveDesktopUpdateButtonAction(state);
+  const desktopReadyForEverything =
+    action !== "none" &&
+    (!view.context.installed() || view.context.isInstallReady(state));
+  assert.equal(action, "none");
+  assert.equal(desktopReadyForEverything, false);
+});
+
+test("waiting polls back off well below GitHub unauthenticated quota and honor rate-limit retryAfterMs", async () => {
+  let mode = "pending";
+  const view = renderer({
+    currentVersion: "0.1.16",
+    initialDownloaded: "0.1.17",
+    downloaded: "0.1.17",
+    probeResult: req =>
+      mode === "rate-limited"
+        ? {
+            ...req,
+            ok: false,
+            status: "offline",
+            code: "rate_limited",
+            step: "release lookup",
+            mode: "distribution",
+            distribution: "owner/gd-ui",
+            retryAfterMs: 1_500_000,
+            detail: "GitHub API rate limit reached while checking owner/gd-ui. Waiting before retrying.",
+          }
+        : {
+            ...req,
+            ok: false,
+            status: "pending",
+            code: "release_not_published",
+            step: "release lookup",
+            mode: "distribution",
+            distribution: "owner/gd-ui",
+            detail: "No published stable frontend build for 0.1.17 in owner/gd-ui yet.",
+          },
+  });
+
+  await view.context.checkAvailability("0.1.17", { force: true });
+  const delays = [];
+  const lastLongDelay = () =>
+    view.scheduledTimers.filter(t => t.ms >= 10000).at(-1)?.ms;
+  delays.push(lastLongDelay());
+  for (let i = 0; i < 4; i++) {
+    assert.equal(view.firePollTimers(), 1);
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    delays.push(lastLongDelay());
+  }
+  // Backoff progresses 5m -> 10m -> 15m -> 30m -> 30m (well under 60 req/hr even with multi-page repos).
+  assert.deepEqual(delays, [300_000, 600_000, 900_000, 1_800_000, 1_800_000]);
+
+  // Manual retry resets backoff, and a rate-limited 403/429 waits at least retryAfterMs in offline state.
+  mode = "rate-limited";
+  const limited = await view.context.checkAvailability("0.1.17", { force: true });
+  assert.equal(limited.status, "offline");
+  assert.equal(limited.code, "rate_limited");
+  assert.equal(lastLongDelay(), 1_500_000);
+});
+
+test("installed() caches synchronous isCustomFrontend IPC per bridge instance", () => {
+  let ipcCalls = 0;
+  const view = renderer();
+  view.context.window.desktopBridge.isCustomFrontend = () => {
+    ipcCalls++;
+    return true;
+  };
+  for (let i = 0; i < 10; i++) {
+    assert.ok(view.context.installed());
+  }
+  assert.equal(ipcCalls, 1);
+});
+
+test("refreshReadiness records verification-error safely when getUpdateState fails", async () => {
+  const view = renderer();
+  view.context.window.desktopBridge.getUpdateState = async () => {
+    throw new Error("Failed reading /api/hooks/wf-frontend-v1.update/secret123");
+  };
+  const res = await view.context.refreshReadiness({ force: true });
+  assert.equal(res.status, "verification-error");
+  assert.equal(res.code, "update_state_error");
+  assert.doesNotMatch(res.reason, /secret123/);
+  assert.doesNotMatch(res.reason, /\/api\/hooks\//);
 });
 
 // Exercise the replayed hook with the version-returning desktop API. The

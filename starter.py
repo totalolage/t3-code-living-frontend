@@ -430,19 +430,6 @@ class Installation:
         try:
             listed = self.git("ls-remote", "--tags", UPSTREAM, tag)
         except (OSError, subprocess.CalledProcessError):
-            if pinned and (target != FIRST or pinned == PIN):
-                guard()
-                return {
-                    **base_reply,
-                    "ok": True,
-                    "status": "ready",
-                    "code": "ready",
-                    "step": None,
-                    "base": pinned,
-                    "tip": snapshot["tip"],
-                    "recipe": RECIPE,
-                    "detail": None,
-                }
             return {
                 **base_reply,
                 "ok": False,

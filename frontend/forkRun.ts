@@ -20,6 +20,7 @@ export interface FrontendProbeOutcome {
   readonly distribution: string | null;
   readonly revision: string | null;
   readonly detail: string | null;
+  readonly retryAfterMs?: number | null;
 }
 
 const HEX40 = /^[a-f0-9]{40}$/;
@@ -43,6 +44,8 @@ function sanitizeWorkflowText(value: string): string {
     .replace(/https?:\/\/[^\s"'<>]+/g, "[redacted url]")
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/g, "[redacted token]")
     .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/(?:\/(?:Users|home|var|tmp|private|etc)\/[^\s"'<>:,;)]+)/g, "[redacted path]")
+    .replace(/[A-Za-z]:\\[^\s"'<>:,;)]+/g, "[redacted path]")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -334,6 +337,12 @@ export async function verifyProbeRun(
             };
           }
           if (rec.status === "offline") {
+            const retryAfterMs =
+              typeof rec.retryAfterMs === "number" &&
+              Number.isFinite(rec.retryAfterMs) &&
+              rec.retryAfterMs > 0
+                ? Math.min(Math.max(Math.round(rec.retryAfterMs), 60_000), 3_600_000)
+                : null;
             return {
               status: "offline",
               code,
@@ -342,6 +351,7 @@ export async function verifyProbeRun(
               distribution,
               revision: null,
               detail: detail ?? "Offline or unable to reach the configured frontend distribution.",
+              retryAfterMs,
             };
           }
           if (rec.status === "unsupported") {
