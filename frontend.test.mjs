@@ -1141,6 +1141,8 @@ test("ipd.ts.in formats RepositoryInfo using repo.full_name in worker.brief", ()
     issue: 8,
     branch: "issue-pool/issue-8",
   });
-  assert.match(text, /^Investigate totalolage\/t3-code-f8y-ui issue #8 on issue-pool\/issue-8\./);
+  assert.match(text, /^\$full-send\n\nInvestigate totalolage\/t3-code-f8y-ui issue #8 on issue-pool\/issue-8\./);
+  assert.match(text, /gh pr merge --auto/);
+  assert.match(text, /no --admin/);
   assert.doesNotMatch(text, /\[object Object\]/);
 });

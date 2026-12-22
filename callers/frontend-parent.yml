@@ -13,3 +13,5 @@ permissions:
 jobs:
   cascade:
     uses: totalolage/t3-code-living-frontend/.github/workflows/frontend-parent.yml@main
+    secrets:
+      PARENT_UPDATE_TOKEN: ${{ secrets.PARENT_UPDATE_TOKEN }}

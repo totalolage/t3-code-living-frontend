@@ -52,6 +52,9 @@ def scaffold(project, parent):
             shutil.copy2(
                 layers.safe(parent_root, source + "/" + name), workflows / name
             )
+        pr_workflow = layers.safe(parent_root, source + "/frontend-pr.yml")
+        if pr_workflow.exists():
+            shutil.copy2(pr_workflow, workflows / "frontend-pr.yml")
     shutil.copy2(project / "LAYERS.md", project / "README.md")
     (project / "patches").mkdir()
     (project / "patches/local.patch").touch()

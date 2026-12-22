@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -137,4 +138,67 @@ else: raise AssertionError(args)
         self.assertEqual(
             {entry["path"] for entry in request["changes"]["additions"]},
             {"frontend.lock", "frontend.validation.json", "parent_ci.py"},
+        )
+
+    def test_parent_update_token_scoped_to_finish_job(self):
+        for file in (HERE / ".github/workflows").glob("frontend-*.yml"):
+            workflow = file.read_text()
+            jobs_section = workflow.split("\njobs:\n", 1)[1]
+            blocks = re.split(r"(?m)^  ([a-zA-Z0-9_-]+):\n", jobs_section)[1:]
+            jobs = dict(zip(blocks[0::2], blocks[1::2]))
+            for name, body in jobs.items():
+                allowed = file.name == "frontend-parent.yml" and name == "finish"
+                for token in ("COMMIT_TOKEN", "PARENT_UPDATE_TOKEN"):
+                    if allowed:
+                        self.assertIn(token, body, f"{file.name}:{name} missing {token}")
+                    else:
+                        self.assertNotIn(token, body, f"{file.name}:{name} leaks {token}")
+
+    def test_unmigrated_child_without_pr_workflow_scaffolds_and_passes_layers(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        root = tmp / "root"
+        child = tmp / "child"
+        grandchild = tmp / "grandchild"
+        root.mkdir()
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                HOME=str(tmp),
+                GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_AUTHOR_NAME="Fixture",
+                GIT_AUTHOR_EMAIL="fixture@example.invalid",
+                GIT_COMMITTER_NAME="Fixture",
+                GIT_COMMITTER_EMAIL="fixture@example.invalid",
+                GIT_CONFIG_COUNT="2",
+                GIT_CONFIG_KEY_0="url." + root.as_uri() + ".insteadOf",
+                GIT_CONFIG_VALUE_0="https://github.com/fixture/root.git",
+                GIT_CONFIG_KEY_1="url." + child.as_uri() + ".insteadOf",
+                GIT_CONFIG_VALUE_1="https://github.com/fixture/child.git",
+            )
+        )
+        git(root, "init", "-b", "main")
+        toolkit.apply(root, toolkit.files(HERE))
+        for name in (
+            "frontend.yaml",
+            "frontend.lock",
+            "t3-frontend",
+            "LICENSE",
+            ".gitignore",
+            ".gitattributes",
+        ):
+            shutil.copy2(HERE / name, root / name)
+        shutil.copytree(HERE / "callers", root / "callers")
+        commit(root)
+        author.init(child, "fixture/root")
+        # Simulate an older child created before callers/frontend-pr.yml existed.
+        (child / ".github/workflows/frontend-pr.yml").unlink()
+        commit(child)
+        author.init(grandchild, "fixture/child")
+        self.assertFalse((grandchild / ".github/workflows/frontend-pr.yml").exists())
+        self.assertTrue((grandchild / ".github/workflows/frontend-release.yml").exists())
+        self.assertTrue((grandchild / ".github/workflows/frontend-parent.yml").exists())
+        subprocess.run(
+            [sys.executable, "-m", "unittest", "test_layers.py"],
+            cwd=child,
+            check=True,
         )

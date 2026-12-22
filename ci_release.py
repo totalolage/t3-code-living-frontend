@@ -26,8 +26,11 @@ VALIDATION = Path("frontend.validation.json")
 TITLE = "Frontend release failed for v"
 
 
-def gh(*args, payload=None):
-    return subprocess.check_output(["gh", *args], input=payload, text=True).strip()
+def gh(*args, payload=None, token=None):
+    env = None if not token else {**os.environ, "GH_TOKEN": token}
+    return subprocess.check_output(
+        ["gh", *args], input=payload, text=True, env=env
+    ).strip()
 
 
 def pages(endpoint):
@@ -216,6 +219,21 @@ def pins(tree):
     st.require(re.fullmatch(r"\d+\.\d+\.\d+", node), "Missing Node pin")
     st.require(re.fullmatch(r"pnpm@\d+\.\d+\.\d+", manager), "Missing pnpm pin")
     return node, manager, "vite-plus@" + vp[1]
+
+
+def pr_target():
+    allowed = parent_targets()
+    if allowed is None:
+        return latest_stable()
+    st.require(allowed, "No published parent release found for pinned frontend.lock")
+    return max(allowed, key=lambda version: tuple(int(part) for part in version.split(".")))
+
+
+def pr_prepare():
+    target = pr_target()
+    prepare(target)
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        print("target=" + target, file=output)
 
 
 def prepare(target):
@@ -484,6 +502,8 @@ def publish(target):
 if __name__ == "__main__":
     if sys.argv[1] == "plan":
         plan()
+    elif sys.argv[1] == "pr-prepare":
+        pr_prepare()
     else:
         jobs = {
             "prepare": prepare,

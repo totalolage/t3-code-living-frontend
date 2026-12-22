@@ -174,6 +174,8 @@ def commit(data, target):
       }) { commit { oid } }
     }
     """
+    token = os.getenv("COMMIT_TOKEN")
+    extra = {"token": token} if token else {}
     oid = ci.gh(
         "api",
         "graphql",
@@ -187,6 +189,7 @@ def commit(data, target):
                 "variables": {"repo": ci.REPO, "head": ci.REV, "changes": changes},
             }
         ),
+        **extra,
     )
     ci.st.require(oid and oid != "null", "No parent update commit returned")
     ci.gh(
