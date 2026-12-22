@@ -42,7 +42,6 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          COMMIT_TOKEN: ${{ secrets.PARENT_UPDATE_TOKEN }}
           IPD_LABEL: ${{ vars.FRONTEND_IPD_LABEL }}
         run: python3 ../orchestration/parent_ci.py plan
 

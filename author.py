@@ -48,10 +48,13 @@ def scaffold(project, parent):
             if not layers.manifest(parent_root)["extends"]
             else ".github/workflows"
         )
-        for name in ("frontend-parent.yml", "frontend-pr.yml", "frontend-release.yml"):
+        for name in ("frontend-parent.yml", "frontend-release.yml"):
             shutil.copy2(
                 layers.safe(parent_root, source + "/" + name), workflows / name
             )
+        pr_workflow = layers.safe(parent_root, source + "/frontend-pr.yml")
+        if pr_workflow.exists():
+            shutil.copy2(pr_workflow, workflows / "frontend-pr.yml")
     shutil.copy2(project / "LAYERS.md", project / "README.md")
     (project / "patches").mkdir()
     (project / "patches/local.patch").touch()
