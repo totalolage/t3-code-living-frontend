@@ -350,6 +350,46 @@ chmod +x node_modules/.bin/vp
         self.assertIn("t3 exited with status 1", log.read_text())
         self.assertNotIn("second", log.read_text())
 
+    def test_interrupted_exchange_leaves_no_hook_in_backups(self):
+        live, new = self.app.live, self.root / "swap-new"
+        new.mkdir()
+        self.app.save_hook({"host": self.host, "path": self.hook("one")["path"]})
+        hooks = lambda: sorted(self.root.rglob(st.HOOK))
+        kept = sorted([self.root / st.HOOK, live / st.HOOK])
+
+        def during(left, right):
+            self.assertEqual(hooks(), [self.root / st.HOOK])
+            raise InterruptedError
+
+        with patch.object(st, "exchange", during):
+            with self.assertRaises(InterruptedError):
+                self.app.swap(new)
+        self.assertEqual(hooks(), kept)
+
+        # A process killed around the exchange leaves live without it. The next command heals it.
+        (live / st.HOOK).unlink()
+        st.main(self.root, "branch")
+        self.assertEqual(hooks(), kept)
+        self.assertEqual((live / st.HOOK).stat().st_mode & 0o077, 0)
+
+        # A completed exchange stays successful even if the hook cannot be placed.
+        with patch.object(
+            self.app, "write_private", side_effect=PermissionError(13, "Denied")
+        ):
+            with redirect_stderr(None):
+                self.app.swap(new)
+        self.assertEqual(hooks(), [self.root / st.HOOK])
+
+    def test_bad_asset_paths_stay_out_of_the_reason(self):
+        site = self.root / "site"
+        site.mkdir()
+        (site / "index.html").write_text(
+            '<script src="/Volumes/PrivateTeam/local.js"></script>'
+        )
+        with self.assertRaises(ValueError) as caught:
+            st.validate(site, "1.0.0")
+        self.assertEqual(st.failure_reason(caught.exception), "Unexpected asset path")
+
     def test_unusable_hooks_are_refused(self):
         good = self.hook("good")
         for rows in (
@@ -393,7 +433,8 @@ chmod +x node_modules/.bin/vp
 
     def test_failure_reasons_leave_out_private_details(self):
         for error, reason in (
-            (ValueError("Archive checksum mismatch"), "Archive checksum mismatch"),
+            (st.Refusal("Archive checksum mismatch"), "Archive checksum mismatch"),
+            (ValueError("/Volumes/private/x is not in y"), "Unexpected ValueError."),
             (
                 subprocess.CalledProcessError(2, ["/private/bin/git", "secret"]),
                 "git exited with status 2.",

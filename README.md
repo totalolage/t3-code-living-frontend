@@ -73,7 +73,7 @@ If a previous build stopped at that version mismatch, update the project clone w
 No backend URL overrides are passed. Future targets must have a corresponding official stable or nightly tag. Missing tags, mismatched hosts and failed checks stop the operation.
 
 1. Choose **View → Use Custom Frontend…** and select the absolute path printed for `$FORK/live`. Only this folder should be trusted by the desktop.
-2. `publish` reads the private **frontend-v1** hook path with the `t3` command and saves it in `$FORK/live/frontend-hook.json`, readable only by you. The frontend copies it to its local storage when it has none or T3 refuses the one it has. If `publish` says it could not read the hook, fix the reason it gives, run `python3 starter.py "$FORK" link` and reload T3. The `t3` command must be on the PATH saved at installation.
+2. `publish` reads the private **frontend-v1** hook path with the `t3` command and saves it in `$FORK/frontend-hook.json` with a copy in `$FORK/live`, both readable only by you. Backups never hold it. The frontend copies it to its local storage when it has none or T3 refuses the one it has. If `publish` says it could not read the hook, fix the reason it gives, run `python3 starter.py "$FORK" link` and reload T3. The `t3` command must be on the PATH saved at installation.
 
    You can also set the hook by hand. Treat the entire path as a secret. Avoid terminal logs, screen sharing and shell history. For example, on Wayland, copy only this path directly to the clipboard.
 

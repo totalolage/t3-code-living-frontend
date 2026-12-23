@@ -25,9 +25,13 @@ HOOK = "frontend-hook.json"
 LOCAL_FILES = ("frontend-progress.json", HOOK)
 
 
+class Refusal(ValueError):
+    """A stop this tool explains itself. The page may show its message, so keep paths out."""
+
+
 def require(condition, reason):
     if not condition:
-        raise ValueError(reason)
+        raise Refusal(reason)
 
 
 def read(path):
@@ -77,9 +81,7 @@ def failure_reason(error):
         return f"{Path(str(error.cmd[0])).name} exited with status {error.returncode}."
     if isinstance(error, OSError) and error.strerror:
         return error.strerror + "."
-    if isinstance(error, ValueError) and not isinstance(
-        error, (json.JSONDecodeError, UnicodeError)
-    ):
+    if isinstance(error, Refusal):
         return str(error)[:300]
     return f"Unexpected {type(error).__name__}."
 
@@ -105,7 +107,7 @@ def validate(root, target):
             path.startswith("/assets/")
             and ".." not in path
             and (root / path[1:]).is_file(),
-            "Unexpected asset path " + path,
+            "Unexpected asset path",
         )
     require(
         any(
@@ -378,11 +380,29 @@ class Installation:
         return marker
 
     def swap(self, new):
-        """Put a new build live. The hook moves along so only one copy exists."""
-        if (self.live / HOOK).is_file():
-            shutil.copy2(self.live / HOOK, new / HOOK)
-        exchange(self.live, new)
-        (new / HOOK).unlink(missing_ok=True)
+        """Put a new build live. No backup may ever hold the hook, even after a crash."""
+        (self.live / HOOK).unlink(missing_ok=True)
+        try:
+            exchange(self.live, new)
+        finally:
+            self.place_hook()
+
+    def place_hook(self):
+        """Copy the installation's hook beside the live build if it is not there."""
+        try:
+            if (
+                (self.root / HOOK).is_file()
+                and self.live.is_dir()
+                and not (self.live / HOOK).exists()
+            ):
+                self.write_private(self.live / HOOK, (self.root / HOOK).read_text())
+        except OSError as error:
+            # The build is already live. The next command tries again.
+            print(
+                "Could not place the update hook:",
+                failure_reason(error),
+                file=sys.stderr,
+            )
 
     def find_hook(self):
         """Ask the running T3 for this workflow's private hook. Never print it."""
@@ -415,12 +435,17 @@ class Installation:
         return {"host": self.config["host"], "path": paths[0]}
 
     def save_hook(self, hook):
+        self.write_private(self.root / HOOK, json.dumps(hook))
+        if self.live.is_dir():
+            self.write_private(self.live / HOOK, json.dumps(hook))
+
+    def write_private(self, path, text):
         tmp = self.root / ("." + uuid.uuid4().hex)
         with open(
             os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
         ) as file:
-            json.dump(hook, file)
-        tmp.replace(self.live / HOOK)
+            file.write(text)
+        tmp.replace(path)
 
     def publish_with_hook(self, action):
         try:
@@ -439,12 +464,10 @@ class Installation:
                 "Run the link action after fixing this, or paste the hook in Settings → App.",
                 file=sys.stderr,
             )
-        # Save it first so the page that opens after the swap already finds it.
-        if hook and self.live.exists():
+        if hook:
             self.save_hook(hook)
         self.local(action)
-        if hook and not (self.live / HOOK).exists():
-            self.save_hook(hook)
+        self.place_hook()
 
     def confirm(self, marker):
         record = read(self.root / (marker["generation"] + ".json"))
@@ -774,7 +797,7 @@ class Installation:
                 )
                 self.swap(new)
                 return
-            raise ValueError("No compatible healthy backup. Restore Bundled Frontend.")
+            raise Refusal("No compatible healthy backup. Restore Bundled Frontend.")
         req = {
             "action": "activate",
             "id": str(uuid.uuid4()),
@@ -813,6 +836,8 @@ def main(root, action, *args):
         fcntl.flock(lock, fcntl.LOCK_SH if read_only else fcntl.LOCK_EX)
         # If the workflow is cancelled, a surviving build must finish before another writer.
         install.lock_fds = (lock.fileno(),)
+        if not read_only:
+            install.place_hook()
         if action == "subscribe":
             print("Release folder:", install.live)
         elif action == "releases":

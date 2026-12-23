@@ -19,6 +19,7 @@ from starter import (
     FIRST,
     PIN,
     RECIPE,
+    Refusal,
     STEPS,
     digest,
     exchange,
@@ -30,17 +31,17 @@ from starter import (
 )
 
 
-class ReleaseNotPublishedError(ValueError):
+class ReleaseNotPublishedError(Refusal):
     code = "release_not_published"
     step = "release lookup"
 
 
-class IncompleteReleaseAssetsError(ValueError):
+class IncompleteReleaseAssetsError(Refusal):
     code = "incomplete_release_assets"
     step = "release assets"
 
 
-class ManifestVerificationError(ValueError):
+class ManifestVerificationError(Refusal):
     def __init__(self, message, code, step):
         super().__init__(message)
         self.code = code
