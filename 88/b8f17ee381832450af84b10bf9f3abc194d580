@@ -1,0 +1,21 @@
+starter.py
+  s_e9b95ff9bf7aaa::t_570e7c0a5b60ba 904-905
+test_starter.py
+  s_e9b95ff9bf7aaa::t_9db133565869ff 434-459
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "88b8f17ee381832450af84b10bf9f3abc194d580",
+  "prompts": {},
+  "sessions": {
+    "s_e9b95ff9bf7aaa": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c8ce2f0-1237-4c68-b423-4389ed33a474",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <41711263+totalolage@users.noreply.github.com>"
+    }
+  }
+}
