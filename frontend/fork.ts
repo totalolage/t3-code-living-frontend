@@ -325,6 +325,46 @@ dialog[data-frontend-dialog] button[data-frontend-dialog-btn]:focus-visible {
   document.head.append(style);
 }
 
+/** Puts a prompt in a composer. Resolves to a focus callback, or null when no thread can take it. */
+type FixHandler = (prompt: string) => Promise<(() => void) | null>;
+let fixHandler: FixHandler | null = null;
+
+export function setFixHandler(handler: FixHandler): () => void {
+  fixHandler = handler;
+  return () => {
+    if (fixHandler === handler) fixHandler = null;
+  };
+}
+
+function buildFixPrompt(failure: {
+  readonly target: string;
+  readonly step?: string | null;
+  readonly reason: string;
+  readonly runId?: string | null;
+}): string {
+  return [
+    "Updating my T3 Code custom frontend failed. Find the cause and fix it.",
+    "",
+    `- Version: ${version} to ${failure.target}`,
+    ...(failure.step ? [`- Failed step: ${failure.step}`] : []),
+    `- Reason: ${sanitizeErrorText(failure.reason)}`,
+    ...(failure.runId ? [`- Workflow run: ${failure.runId} (frontend-v1)`] : []),
+    "",
+    "Start with that failure and the end of build.log. The log is in the custom frontend's installation folder, next to the live folder T3 loads. Keep its contents and the update hook private.",
+    "",
+    "Keep the current version working. Ask me before you publish anything, install an update or restart T3.",
+  ].join("\n");
+}
+
+async function copyFixPrompt(button: HTMLButtonElement, prompt: string) {
+  try {
+    await navigator.clipboard.writeText(prompt);
+    button.textContent = "Copied";
+  } catch {
+    button.textContent = "Could not copy";
+  }
+}
+
 let dialogIdCounter = 0;
 
 function setAttr(el: Element | Record<string, unknown>, name: string, value: string) {
@@ -1210,8 +1250,12 @@ export async function beforeMain() {
   const message = document.createElement("p");
   const retry = document.createElement("button");
   retry.textContent = "Retry";
+  const copy = document.createElement("button");
+  copy.textContent = "Copy fix prompt";
   panel.append(message, retry);
   let attempt = "";
+  let failedTarget = "";
+  let failedRun: string | null = null;
   retry.onclick = () => {
     if (attempt) localStorage.removeItem(attempt);
     location.reload();
@@ -1219,10 +1263,12 @@ export async function beforeMain() {
   try {
     const { currentVersion } = await bridge.getUpdateState();
     if (currentVersion === version) return;
+    failedTarget = currentVersion;
     document.getElementById("boot-shell")?.replaceChildren(panel);
     message.textContent = "Waiting for the local server… " + recovery;
     const run = await request("activate", currentVersion);
     attempt = run.attempt;
+    failedRun = run.runId;
     message.textContent =
       "Preparing frontend for " + currentVersion + "… Workflow " + run.runId + " · " + recovery;
     for (let i = 0; i < 1200; i++) {
@@ -1269,7 +1315,15 @@ export async function beforeMain() {
     throw new Error("Activation timed out");
   } catch (error) {
     document.getElementById("boot-shell")?.replaceChildren(panel);
-    message.textContent = safePreparationError(error) + " " + recovery;
+    const reason = safePreparationError(error);
+    message.textContent = reason + " " + recovery;
+    // No thread is open yet, so the prompt can only be copied.
+    copy.onclick = () =>
+      void copyFixPrompt(
+        copy,
+        buildFixPrompt({ target: failedTarget || "unknown", reason, runId: failedRun }),
+      );
+    panel.append(copy);
     return await new Promise<never>(() => {});
   }
 }
@@ -1300,17 +1354,41 @@ export async function mounted() {
   }
 }
 
-function showVerificationFailureDialog(target: string, step: string | null, reason: string) {
+function showVerificationFailureDialog(
+  target: string,
+  step: string | null,
+  reason: string,
+  runId: string | null,
+) {
   const modal = createStyledDialog({
     kind: "failure",
     role: "alertdialog",
     title: `Could not verify custom frontend for ${target}`,
     body: reason,
-    step: step ? `Failed verification step: ${step}` : null,
+    step: step && !reason.includes(step) ? `Failed verification step: ${step}` : null,
     note: "Your current desktop and custom frontend were left unchanged. Retry from Settings → App, or switch to the bundled frontend in recovery settings (Settings → App or View → Restore Bundled Frontend).",
   });
-  const stay = modal.makeButton("Stay on this version", "primary", () => modal.dialog.close());
-  modal.open(stay);
+  const prompt = buildFixPrompt({ target, step, reason, runId });
+  const close = modal.makeButton("Close", "secondary", () => modal.dialog.close());
+  const copy = modal.makeButton(
+    "Copy fix prompt",
+    "secondary",
+    () => void copyFixPrompt(copy, prompt),
+  );
+  const fix = modal.makeButton("Fix with agent", "primary", () => {
+    fix.disabled = true;
+    void Promise.resolve(fixHandler?.(prompt) ?? null)
+      .catch(() => null)
+      .then((focus) => {
+        if (!focus) {
+          fix.textContent = "No thread available";
+          return;
+        }
+        modal.dialog.close();
+        focus();
+      });
+  });
+  modal.open(close);
   return modal.dialog;
 }
 
@@ -1381,9 +1459,11 @@ export async function prepare(expected?: string) {
   modal.open(cancelBtn);
 
   let requestId: string | null = null;
+  let runId: string | null = null;
   try {
     const run = await request("prepare", target);
     requestId = run.id;
+    runId = run.runId;
     if (cancelled || !modal.dialog.open) {
       throw makeFrontendError("Restart cancelled", "cancelled", "cancelled", true);
     }
@@ -1438,7 +1518,7 @@ export async function prepare(expected?: string) {
       reason,
       checkedAt: Date.now(),
     });
-    showVerificationFailureDialog(target, step, reason);
+    showVerificationFailureDialog(target, step, reason, runId);
     throw makeFrontendError(reason, code, step, false, error);
   } finally {
     if (modal.dialog.open) modal.dialog.close();

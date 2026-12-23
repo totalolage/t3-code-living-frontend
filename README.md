@@ -86,6 +86,8 @@ No backend URL overrides are passed. Future targets must have a corresponding of
 3. Only when setting the hook by hand, press **Ctrl+Alt+U** in the custom frontend, paste the path and choose **Save locally**. Clear the clipboard. Any trusted renderer sharing this origin can read local storage and the saved file. Use a separate profile if necessary. Only the primary loopback server with the configured environment ID receives the path. Requests omit credentials and reject redirects.
 4. Check **Open workflows** for a completed `frontend-v1` health run after connection. Reopen a thread and reload. Confirm the hash route, lazy views, preferences and local connection survive. In renderer tools, `document.documentElement.dataset.frontend` should show `frontend-version:0.1.16` on that release. A matching launch can open without calling the workflow.
 
+If an update fails, its dialog shows the reason. **Fix with agent** adds a prompt with that reason to the last thread you had open, or to a new thread, like a snapshot. You review and send it. **Copy fix prompt** only copies it. A failure during restart offers the copy button alone.
+
 ## Customize and update
 
 Use the editable branch printed by the helper. Switch to it after a successful upgrade before adding more commits.
