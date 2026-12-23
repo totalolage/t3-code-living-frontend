@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 
 from starter import (
+    LOCAL_FILES,
     FIRST,
     PIN,
     RECIPE,
@@ -492,7 +493,7 @@ def unpack(archive, dist):
             require(
                 name
                 and not any(p in ("", ".", "..") for p in name.split("/"))
-                and name not in ("frontend.json", "frontend-progress.json")
+                and name not in ("frontend.json", *LOCAL_FILES)
                 and "\\" not in name
                 and name not in seen,
                 "Unexpected archive path",

@@ -73,7 +73,9 @@ If a previous build stopped at that version mismatch, update the project clone w
 No backend URL overrides are passed. Future targets must have a corresponding official stable or nightly tag. Missing tags, mismatched hosts and failed checks stop the operation.
 
 1. Choose **View → Use Custom Frontend…** and select the absolute path printed for `$FORK/live`. Only this folder should be trusted by the desktop.
-2. Get the **frontend-v1** hook path from `t3 workflow hooks --base-dir "$PROFILE"`. Treat the entire path as a secret. Avoid terminal logs, screen sharing and shell history. For example, on Wayland, copy only this path directly to the clipboard.
+2. `publish` reads the private **frontend-v1** hook path with the `t3` command and saves it in `$FORK/live/frontend-hook.json`, readable only by you. The frontend copies it to its local storage when it has none or T3 refuses the one it has. If `publish` says it could not read the hook, fix the reason it gives, run `python3 starter.py "$FORK" link` and reload T3. The `t3` command must be on the PATH saved at installation.
+
+   You can also set the hook by hand. Treat the entire path as a secret. Avoid terminal logs, screen sharing and shell history. For example, on Wayland, copy only this path directly to the clipboard.
 
    ```sh
    t3 workflow hooks --base-dir "$PROFILE" --json |
@@ -81,7 +83,7 @@ No backend URL overrides are passed. Future targets must have a corresponding of
      wl-copy
    ```
 
-3. In the custom frontend press **Ctrl+Alt+U**, paste the path and choose **Save locally**. Clear the clipboard. Any trusted renderer sharing this origin can read local storage. Use a separate profile if necessary. Only the primary loopback server with the configured environment ID receives the path. Requests omit credentials and reject redirects.
+3. Only when setting the hook by hand, press **Ctrl+Alt+U** in the custom frontend, paste the path and choose **Save locally**. Clear the clipboard. Any trusted renderer sharing this origin can read local storage and the saved file. Use a separate profile if necessary. Only the primary loopback server with the configured environment ID receives the path. Requests omit credentials and reject redirects.
 4. Check **Open workflows** for a completed `frontend-v1` health run after connection. Reopen a thread and reload. Confirm the hash route, lazy views, preferences and local connection survive. In renderer tools, `document.documentElement.dataset.frontend` should show `frontend-version:0.1.16` on that release. A matching launch can open without calling the workflow.
 
 ## Customize and update

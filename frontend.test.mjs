@@ -22,6 +22,8 @@ function renderer({
   cancel = false,
   customFrontend = true,
   online = true,
+  files = {},
+  acceptedHook = null,
 } = {}) {
   const values = new Map();
   if (hook !== null) values.set("frontend-v1" + metaHost, hook);
@@ -31,6 +33,7 @@ function renderer({
     removeItem: k => values.delete(k),
   };
   const posts = [];
+  const hookCalls = [];
   const dialogs = [];
   const styles = [];
   const updateListeners = new Set();
@@ -185,10 +188,17 @@ function renderer({
     fetch: async (url, options) => {
       assert.equal(options.credentials, "omit");
       assert.equal(options.redirect, "error");
+      if (Object.hasOwn(files, url)) {
+        const file = typeof files[url] === "function" ? files[url](posts) : files[url];
+        return file === null ? new Response(null, { status: 404 }) : Response.json(file);
+      }
       if (url.startsWith("/")) return Response.json({ target: currentVersion, generation: "new" });
       assert.equal(new URL(url).origin, "http://127.0.0.1:8080");
       if (!options.body) return Response.json({ environmentId: host });
       const body = JSON.parse(options.body);
+      const hookPath = new URL(url).pathname;
+      hookCalls.push(hookPath);
+      if (acceptedHook && hookPath !== acceptedHook) return new Response(null, { status: 404 });
       posts.push(body);
       const runId = "local-run-" + ++runCounter;
       runPayloads.set(runId, body);
@@ -291,6 +301,8 @@ function renderer({
   const api = {
     context,
     posts,
+    hookCalls,
+    storage,
     dialogs,
     styles,
     installedCalls,
@@ -741,6 +753,77 @@ test("distinct states: missing hook never prompts, offline recovers on online, n
   const legacyRes = await legacy.context.checkAvailability("0.1.17");
   assert.equal(legacyRes.status, "verification-error");
   assert.equal(legacy.context.isInstallReady({ downloadedVersion: "0.1.17" }), false);
+});
+
+const installerHook = "/api/hooks/wf-frontend-v1.update/from-installer";
+const hookFile = { "/frontend-hook.json": { host: "here", path: installerHook } };
+
+test("a missing hook is taken from the installer without asking", async () => {
+  const view = renderer({ hook: null, files: hookFile });
+  assert.equal(await view.context.prepare("1.0.1"), "1.0.1");
+  assert.equal(view.storage.getItem("frontend-v1here"), installerHook);
+  assert.deepEqual([...new Set(view.hookCalls)], [installerHook]);
+
+  const opened = renderer({ hook: null, files: hookFile });
+  await opened.context.mounted();
+  assert.equal(opened.storage.getItem("frontend-v1here"), installerHook);
+
+  const restarted = renderer({ hook: null, files: hookFile, currentVersion: "1.0.2" });
+  void restarted.context.beforeMain();
+  for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(restarted.posts[0].action, "activate");
+});
+
+test("installer hooks for another host or with another shape are ignored", async () => {
+  for (const file of [
+    { host: "other", path: installerHook },
+    { host: "here", path: "/api/hooks/wf-other.update/token" },
+    { host: "here", path: "https://example.invalid/api/hooks/wf-frontend-v1.update/token" },
+    { host: "here" },
+    null,
+  ]) {
+    const view = renderer({ hook: null, files: { "/frontend-hook.json": file } });
+    assert.equal((await view.context.checkAvailability("1.0.1")).code, "missing_hook");
+    assert.equal(view.storage.getItem("frontend-v1here"), null);
+    assert.equal(view.hookCalls.length, 0);
+  }
+});
+
+test("a refused hook is replaced by the installer's once", async () => {
+  const saved = "/api/hooks/wf-frontend-v1.update/fixture";
+  const view = renderer({ files: hookFile, acceptedHook: installerHook });
+  assert.equal((await view.context.checkAvailability("1.0.1")).status, "ready");
+  assert.deepEqual(view.hookCalls, [saved, installerHook]);
+
+  // The same or no newer hook is never delivered twice.
+  for (const file of [null, { host: "here", path: saved }]) {
+    const refused = renderer({ files: { "/frontend-hook.json": file }, acceptedHook: installerHook });
+    assert.equal((await refused.context.checkAvailability("1.0.1")).code, "webhook_rejected");
+    assert.deepEqual(refused.hookCalls, [saved]);
+  }
+});
+
+test("a failed step shows the installer's reason for this request only", async () => {
+  const failed = {
+    status: "failed",
+    steps: [{ name: "resolve", status: "failed", detail: "Frontend resolve failed. Inspect the private build log." }],
+  };
+  const progress = own => ({
+    "/frontend-progress.json": posts => ({
+      phase: "failed",
+      step: "resolve",
+      id: own ? posts.at(-1).id : "another-request",
+      reason: "Archive checksum mismatch at /Users/someone/secret",
+    }),
+  });
+  const view = renderer({ ...failed, files: progress(true) });
+  await assert.rejects(view.context.prepare("1.0.1"), /Archive checksum mismatch/);
+  const reason = view.context.getReadiness().reason;
+  assert.match(reason, /^Failed during release resolution: Archive checksum mismatch/);
+  assert.doesNotMatch(reason, /someone/);
+
+  const other = renderer({ ...failed, files: progress(false) });
+  await assert.rejects(other.context.prepare("1.0.1"), /Inspect the private build log/);
 });
 
 test("stale probe replies are rejected when target or active identity changes", async () => {
