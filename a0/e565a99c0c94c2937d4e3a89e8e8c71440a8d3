@@ -1,0 +1,29 @@
+README.md
+  s_e9b95ff9bf7aaa::t_ff4e24689dc66b 76-78,86
+distribution.py
+  s_e9b95ff9bf7aaa::t_a5faa1c1165085 18,496
+frontend.test.mjs
+  s_e9b95ff9bf7aaa::t_71f576dc3cbf65 25-26,36,191-194,199-201,304-305,758-828
+frontend/fork.ts
+  s_e9b95ff9bf7aaa::t_d854f3ba863360 175-206,600,615-627,959-971,1246-1249,1283,1340,1383,1386,1424-1427
+starter.py
+  s_e9b95ff9bf7aaa::t_e640c3acab18b3 13,23-25,63,70-86,375,380-448,775,842-844,846,855,861-862,865-869,874
+test_starter.py
+  s_e9b95ff9bf7aaa::t_b95f1e70ebf21a 3,7,11,14,35,53-55,302-413
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a0e565a99c0c94c2937d4e3a89e8e8c71440a8d3",
+  "prompts": {},
+  "sessions": {
+    "s_e9b95ff9bf7aaa": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2c8ce2f0-1237-4c68-b423-4389ed33a474",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <41711263+totalolage@users.noreply.github.com>"
+    }
+  }
+}
