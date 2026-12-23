@@ -901,4 +901,6 @@ def main(root, action, *args):
 
 
 if __name__ == "__main__":
+    # The workflow runs this file directly. Modules that import starter must share its classes.
+    sys.modules["starter"] = sys.modules["__main__"]
     main(*sys.argv[1:])

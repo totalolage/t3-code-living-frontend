@@ -431,6 +431,32 @@ chmod +x node_modules/.bin/vp
         self.assertNotEqual(run("resolve", {**req, "generation": "stale"}), 0)
         self.assertFalse(progress.exists())
 
+    def test_failed_download_reports_the_distribution_reason(self):
+        gh = self.root / "gh"
+        gh.write_text("#!/bin/sh\necho '[]'\n")
+        gh.chmod(0o700)
+        config = st.read(self.root / "config.json")
+        st.save(
+            self.root / "config.json",
+            {**config, "distribution": "example/frontend", "private_gh": str(gh)},
+        )
+        for target, reason in (
+            ("1.0.1", "No published frontend for 1.0.1 in example/frontend"),
+            (
+                "1.0.1-nightly.20261216.1",
+                "Custom frontend releases require a stable version",
+            ),
+        ):
+            req = self.req(target=target)
+            starter = [sys.executable, str(st.HERE / "starter.py"), str(self.root)]
+            result = subprocess.run(
+                [*starter, "step", "resolve", json.dumps(req), str(os.getpid())],
+                stdout=subprocess.DEVNULL,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            progress = st.read(self.app.live / "frontend-progress.json")
+            self.assertEqual((progress["id"], progress["reason"]), (req["id"], reason))
+
     def test_failure_reasons_leave_out_private_details(self):
         for error, reason in (
             (st.Refusal("Archive checksum mismatch"), "Archive checksum mismatch"),
