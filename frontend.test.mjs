@@ -24,6 +24,7 @@ function renderer({
   online = true,
   files = {},
   acceptedHook = null,
+  clipboardFails = false,
 } = {}) {
   const values = new Map();
   if (hook !== null) values.set("frontend-v1" + metaHost, hook);
@@ -34,6 +35,7 @@ function renderer({
   };
   const posts = [];
   const hookCalls = [];
+  const copied = [];
   const dialogs = [];
   const styles = [];
   const updateListeners = new Set();
@@ -138,6 +140,7 @@ function renderer({
     localStorage: storage,
     sessionStorage: storage,
     navigator: {
+      clipboard: { writeText: async text => { if (clipboardFails) throw new Error("denied"); copied.push(text); } },
       get onLine() { return isOnline; },
     },
     clearTimeout(id) {
@@ -302,6 +305,7 @@ function renderer({
     context,
     posts,
     hookCalls,
+    copied,
     storage,
     dialogs,
     styles,
@@ -583,12 +587,62 @@ test("failed preparation shows styled accessible failure dialog with step and ne
   const text = JSON.stringify(failureDialog.children);
   assert.match(text, /bundle verification/i);
   assert.doesNotMatch(text, /\/api\/hooks\//);
-  // Clicking Stay on this version leaves current UI intact and never switches to bundled UI.
+  // Clicking Close leaves current UI intact and never switches to bundled UI.
   const buttons = failureDialog.querySelectorAll("button");
-  assert.equal(buttons.length, 1);
+  assert.deepEqual(buttons.map(b => b.textContent), ["Close", "Copy fix prompt", "Fix with agent"]);
   buttons[0].onclick();
   assert.equal(failureDialog.open, false);
   assert.equal(restored, 0);
+});
+
+test("a failure can be handed to an agent or copied, with nothing private in it", async () => {
+  const failed = {
+    status: "failed",
+    steps: [{ name: "verify", status: "failed", detail: "Digest mismatch in /Users/someone/x via /api/hooks/wf-frontend-v1.update/fixture" }],
+  };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const open = async settings => {
+    const view = renderer({ ...failed, ...settings });
+    await assert.rejects(view.context.prepare("1.0.1"));
+    const [, copy, fix] = view.dialog().querySelectorAll("button");
+    return { view, dialog: view.dialog(), copy, fix };
+  };
+
+  const { view, dialog, copy, fix } = await open();
+  copy.onclick();
+  await tick();
+  const [prompt] = view.copied;
+  assert.equal(copy.textContent, "Copied");
+  assert.equal(dialog.open, true);
+  assert.match(prompt, /Version: 1\.0\.0 to 1\.0\.1/);
+  assert.match(prompt, /Failed step: bundle verification/);
+  assert.match(prompt, /Reason: .*Digest mismatch/);
+  assert.match(prompt, /Workflow run: local-run-\d+/);
+  assert.doesNotMatch(prompt, /someone|api\/hooks/);
+
+  // Without a thread the dialog stays, so the prompt can still be copied.
+  fix.onclick();
+  await tick();
+  assert.equal(dialog.open, true);
+  assert.equal(fix.textContent, "No thread available");
+
+  const handed = await open();
+  const events = [];
+  handed.view.context.setFixHandler(async text => {
+    events.push(text);
+    return () => events.push(handed.dialog.open ? "focused under dialog" : "focused");
+  });
+  handed.fix.onclick();
+  handed.fix.onclick();
+  await tick();
+  assert.equal(handed.dialog.open, false);
+  assert.equal(events[0].split("\n")[0], prompt.split("\n")[0]);
+  assert.equal(events.at(-1), "focused");
+
+  const denied = await open({ clipboardFails: true });
+  denied.copy.onclick();
+  await tick();
+  assert.equal(denied.copy.textContent, "Could not copy");
 });
 
 test("cancelled preparation via Cancel or Escape never opens another dialog or installs", async () => {

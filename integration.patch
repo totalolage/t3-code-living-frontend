@@ -724,3 +724,42 @@ index c447d6c9..3d75dac4 100644
          {ManagedAuthShell && clerkPublishableKey ? (
            <ManagedAuthShell publishableKey={clerkPublishableKey}>{app}</ManagedAuthShell>
          ) : (
+diff --git a/apps/web/src/components/desktop/SnapShotCoordinator.tsx b/apps/web/src/components/desktop/SnapShotCoordinator.tsx
+index 81065b6..b57ead3 100644
+--- a/apps/web/src/components/desktop/SnapShotCoordinator.tsx
++++ b/apps/web/src/components/desktop/SnapShotCoordinator.tsx
+@@ -51,12 +51,12 @@ import { readComposerImageBytes } from "../chat/composerAttachmentFiles";
+ type CaptureTarget = DraftId | ScopedThreadRef;
+ type CaptureFailure = "missing-project" | "delivery";
+ 
+-function isSameCaptureTarget(a: CaptureTarget, b: CaptureTarget): boolean {
++export function isSameCaptureTarget(a: CaptureTarget, b: CaptureTarget): boolean {
+   if (typeof a === "string" || typeof b === "string") return a === b;
+   return a.environmentId === b.environmentId && a.threadId === b.threadId;
+ }
+ 
+-function resolveExistingSnapShotTarget(
++export function resolveExistingSnapShotTarget(
+   target: CaptureTarget,
+   routeThreadRef: ScopedThreadRef | null,
+ ): CaptureTarget | null {
+diff --git a/apps/web/src/routes/__root.tsx b/apps/web/src/routes/__root.tsx
+index 7f809d5..d291f72 100644
+--- a/apps/web/src/routes/__root.tsx
++++ b/apps/web/src/routes/__root.tsx
+@@ -32,6 +32,7 @@ import { ConnectOnboardingDialog } from "../components/cloud/ConnectOnboardingDi
+ import { RelayClientInstallDialog } from "../components/cloud/RelayClientInstallDialog";
+ import { SshPasswordPromptDialog } from "../components/desktop/SshPasswordPromptDialog";
+ import { SnapShotCoordinator } from "../components/desktop/SnapShotCoordinator";
++import { FrontendFixCoordinator } from "../forkFix";
+ import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAppActivationCoordinator";
+ import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkCoordinator";
+ import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepAlive";
+@@ -205,6 +206,7 @@ function RootRouteBranch() {
+       <ConnectOnboardingDialog />
+       <SshPasswordPromptDialog />
+       <SnapShotCoordinator />
++      <FrontendFixCoordinator />
+       <ReopenClosedViewShortcut />
+       {/* Each of these draws in the window the user works in when it opens: see DialogWindow. */}
+       <ConfirmDialogHost />
