@@ -172,6 +172,38 @@ function readHookPath(host: string): string | null {
   return path;
 }
 
+// The installer leaves the hook beside this page. The desktop serves it only to its own origin.
+async function adoptHookPath(host: string): Promise<string | null> {
+  const saved = (await fetch("/frontend-hook.json", {
+    ...network,
+    signal: AbortSignal.timeout(5000),
+  })
+    .then((response) => (response.ok ? response.json() : null))
+    .catch(() => null)) as { host?: unknown; path?: unknown } | null;
+  if (saved?.host !== host || typeof saved.path !== "string" || !HOOK_PATH_RE.test(saved.path)) {
+    return null;
+  }
+  localStorage.setItem(key + host, saved.path);
+  return saved.path;
+}
+
+async function resolveHookPath(host: string): Promise<string | null> {
+  return readHookPath(host) ?? (await adoptHookPath(host));
+}
+
+async function readFailureReason(id: string): Promise<string | null> {
+  const progress = (await fetch("/frontend-progress.json", {
+    ...network,
+    signal: AbortSignal.timeout(5000),
+  })
+    .then((response) => (response.ok ? response.json() : null))
+    .catch(() => null)) as { id?: unknown; phase?: unknown; reason?: unknown } | null;
+  if (progress?.id !== id || progress.phase !== "failed" || typeof progress.reason !== "string") {
+    return null;
+  }
+  return sanitizeErrorText(progress.reason) || null;
+}
+
 function ensureDialogStyles() {
   if (typeof document === "undefined" || !document.head) return;
   if (typeof document.getElementById === "function" && document.getElementById(DIALOG_STYLE_ID)) {
@@ -565,7 +597,7 @@ async function verifiedOrigin(host: string, coldStart: boolean) {
 
 async function request(action: "probe" | "prepare" | "activate" | "healthy", target: string) {
   const { generation, host } = identity();
-  const path = readHookPath(host);
+  const path = await resolveHookPath(host);
   if (!path)
     throw makeFrontendError(
       "Frontend workflow hook is not configured. Open Settings → App (or press Ctrl+Alt+U) to configure it.",
@@ -580,12 +612,19 @@ async function request(action: "probe" | "prepare" | "activate" | "healthy", tar
   // oxlint-disable-next-line effecttsgo/crypto-random-uuid -- Bootstrap runs before the app runtime exists.
   const id = previous ?? crypto.randomUUID();
   if (action !== "prepare" && action !== "probe") localStorage.setItem(attempt, id);
-  const response = await fetch(origin + path, {
-    ...network,
-    method: "POST",
-    body: JSON.stringify({ id, action, target, generation, host }),
-    signal: AbortSignal.timeout(15000),
-  }).catch(() => null);
+  const deliver = (hookPath: string) =>
+    fetch(origin + hookPath, {
+      ...network,
+      method: "POST",
+      body: JSON.stringify({ id, action, target, generation, host }),
+      signal: AbortSignal.timeout(15000),
+    }).catch(() => null);
+  let response = await deliver(path);
+  if (response && [401, 403, 404].includes(response.status)) {
+    // A refused hook started nothing, so a newer one from the installer is safe to try once.
+    const newer = await adoptHookPath(host);
+    if (newer && newer !== path) response = await deliver(newer);
+  }
   if (!response || [408, 502, 503, 504].includes(response.status)) {
     throw makeFrontendError(
       "Check Labs → Workflows and the local hook.",
@@ -917,7 +956,19 @@ export async function checkAvailability(
   }
 
   const { host, generation } = currentIdentity;
-  if (!readHookPath(host)) {
+  const isStillCurrent = () => {
+    const latest = readIdentity();
+    return (
+      seq === checkSeq &&
+      activeTarget === target &&
+      latest !== null &&
+      latest.host === host &&
+      latest.generation === generation
+    );
+  };
+  const hookPath = readHookPath(host) ?? (await adoptHookPath(host));
+  if (!isStillCurrent()) return readinessState;
+  if (!hookPath) {
     const next: FrontendReadiness = {
       status: "missing-config",
       target,
@@ -969,17 +1020,6 @@ export async function checkAvailability(
     reason: null,
     checkedAt: sameIdentity && readinessState.target === target ? readinessState.checkedAt : null,
   });
-
-  const isStillCurrent = () => {
-    const latest = readIdentity();
-    return (
-      seq === checkSeq &&
-      activeTarget === target &&
-      latest !== null &&
-      latest.host === host &&
-      latest.generation === generation
-    );
-  };
 
   try {
     const receipt = await request("probe", target);
@@ -1203,7 +1243,10 @@ export async function beforeMain() {
           run.runId +
           " · " +
           recovery;
-        if (progress.phase === "failed") throw new Error("Inspect frontend workflow " + run.runId);
+        if (progress.phase === "failed") {
+          const reason = sanitizeErrorText(progress.reason);
+          throw new Error((reason ? reason + " " : "") + "Inspect frontend workflow " + run.runId);
+        }
       }
       const marker = await fetch("/frontend.json", {
         ...network,
@@ -1237,7 +1280,7 @@ export async function mounted() {
   if (!installed()) return;
   startReadinessMonitor();
   const current = readIdentity();
-  if (!current || !readHookPath(current.host)) return;
+  if (!current || !(await resolveHookPath(current.host))) return;
   const acknowledged = key + "/healthy/" + current.generation;
   if (localStorage.getItem(acknowledged)) return;
   const { connected } = await import("./forkRun");
@@ -1294,7 +1337,7 @@ export async function prepare(expected?: string) {
       "frontend identity",
     );
   }
-  if (!readHookPath(current.host)) {
+  if (!(await resolveHookPath(current.host))) {
     throw makeFrontendError(
       "Frontend workflow hook is not configured. Open Settings → App (or press Ctrl+Alt+U) to configure it.",
       "missing_hook",
@@ -1337,8 +1380,10 @@ export async function prepare(expected?: string) {
   });
   modal.open(cancelBtn);
 
+  let requestId: string | null = null;
   try {
     const run = await request("prepare", target);
+    requestId = run.id;
     if (cancelled || !modal.dialog.open) {
       throw makeFrontendError("Restart cancelled", "cancelled", "cancelled", true);
     }
@@ -1376,7 +1421,10 @@ export async function prepare(expected?: string) {
       : error && typeof error === "object" && "code" in error && typeof error.code === "string"
         ? error.code
         : "verification_failed";
-    const reason = safePreparationError(error, `Could not verify custom frontend for ${target}.`);
+    const detail = requestId ? await readFailureReason(requestId) : null;
+    const reason = detail
+      ? `Failed during ${step}: ${detail}`
+      : safePreparationError(error, `Could not verify custom frontend for ${target}.`);
     setReadiness({
       status: "verification-error",
       target,

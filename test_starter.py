@@ -1,13 +1,17 @@
 """Use real Git, file hashing and the platform's atomic directory exchange with a tiny local release fixture."""
 
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import uuid
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.error import URLError
 
 import starter as st
 
@@ -28,9 +32,7 @@ class UpdateReplay(unittest.TestCase):
             self.assertFalse(
                 update_replay.resolve_reviewed_conflicts(install, Path("."))
             )
-            install.git.assert_called_once_with(
-                "ls-files", "--unmerged", cwd=Path(".")
-            )
+            install.git.assert_called_once_with("ls-files", "--unmerged", cwd=Path("."))
 
     def test_partial_hook_edit_stays_unmerged_and_restores_markers(self):
         import update_replay
@@ -48,7 +50,9 @@ class UpdateReplay(unittest.TestCase):
                 [call.args[0] for call in install.git.call_args_list],
                 ["ls-files", "checkout", "hash-object", "checkout"],
             )
-            self.assertEqual(install.git.call_args_list[3].args[:3], ("checkout", "-m", "--"))
+            self.assertEqual(
+                install.git.call_args_list[3].args[:3], ("checkout", "-m", "--")
+            )
 
     def test_replay_uses_reviewed_resolver_and_preserves_later_conflicts(self):
         import update_replay
@@ -294,6 +298,185 @@ chmod +x node_modules/.bin/vp
         self.app.local("rollback")
         self.assertEqual(old["key"], self.app.live_marker()["key"])
         self.assertNotEqual(old["generation"], self.app.live_marker()["generation"])
+
+    def fake_t3(self, rows, code=0):
+        path = self.root / "bin/t3"
+        path.parent.mkdir(exist_ok=True)
+        (self.root / "rows.json").write_text(json.dumps(rows))
+        path.write_text(
+            f'#!/bin/sh\necho "$@" >{self.root}/t3-args\necho private >&2\n'
+            f"cat {self.root}/rows.json\nexit {code}\n"
+        )
+        path.chmod(0o700)
+        self.app.config["path"] = str(path.parent) + os.pathsep + os.environ["PATH"]
+
+    def hook(self, token):
+        path = "/api/hooks/wf-frontend-v1.update/" + token
+        return {"workflow": "frontend-v1", "name": "update", "path": path}
+
+    def test_publication_saves_one_private_hook_outside_the_digest(self):
+        saved = self.app.live / st.HOOK
+        other = {"workflow": "other", "name": "update", "path": "/api/hooks/x/y"}
+        self.fake_t3([other, self.hook("first")])
+        self.steps(self.req("healthy", "1.0.0"), ["healthy"])
+        self.write("custom", "edit")
+        self.commit("edit")
+        log = self.root / "output"
+
+        def run(action):
+            with log.open("a") as out, redirect_stdout(out), redirect_stderr(out):
+                self.app.publish_with_hook(action)
+
+        run("publish")
+        self.assertNotIn("first", log.read_text())
+        self.assertEqual(
+            st.read(saved), {"host": self.host, "path": self.hook("first")["path"]}
+        )
+        self.assertEqual(saved.stat().st_mode & 0o077, 0)
+        self.assertEqual(
+            (self.root / "t3-args").read_text().split(),
+            ["workflow", "hooks", "--base-dir", str(self.root), "--json"],
+        )
+        self.assertEqual(list(self.root.glob("swap-*/" + st.HOOK)), [])
+        self.steps(self.req("healthy", "1.0.0"), ["healthy"])
+
+        # A failed lookup keeps the working hook and still publishes.
+        self.fake_t3([self.hook("second")], code=1)
+        before = self.app.live_marker()["generation"]
+        run("rollback")
+        self.assertNotEqual(before, self.app.live_marker()["generation"])
+        self.assertEqual(st.read(saved)["path"], self.hook("first")["path"])
+        self.assertEqual(list(self.root.glob("swap-*/" + st.HOOK)), [])
+        self.assertIn("t3 exited with status 1", log.read_text())
+        self.assertNotIn("second", log.read_text())
+
+    def test_interrupted_exchange_leaves_no_hook_in_backups(self):
+        live, new = self.app.live, self.root / "swap-new"
+        new.mkdir()
+        self.app.save_hook({"host": self.host, "path": self.hook("one")["path"]})
+        hooks = lambda: sorted(self.root.rglob(st.HOOK))
+        kept = sorted([self.root / st.HOOK, live / st.HOOK])
+
+        def during(left, right):
+            self.assertEqual(hooks(), [self.root / st.HOOK])
+            raise InterruptedError
+
+        with patch.object(st, "exchange", during):
+            with self.assertRaises(InterruptedError):
+                self.app.swap(new)
+        self.assertEqual(hooks(), kept)
+
+        # A process killed around the exchange leaves live without it. The next command heals it.
+        (live / st.HOOK).unlink()
+        st.main(self.root, "branch")
+        self.assertEqual(hooks(), kept)
+        self.assertEqual((live / st.HOOK).stat().st_mode & 0o077, 0)
+
+        # A completed exchange stays successful even if the hook cannot be placed.
+        with patch.object(
+            self.app, "write_private", side_effect=PermissionError(13, "Denied")
+        ):
+            with redirect_stderr(None):
+                self.app.swap(new)
+        self.assertEqual(hooks(), [self.root / st.HOOK])
+
+    def test_bad_asset_paths_stay_out_of_the_reason(self):
+        site = self.root / "site"
+        site.mkdir()
+        (site / "index.html").write_text(
+            '<script src="/Volumes/PrivateTeam/local.js"></script>'
+        )
+        with self.assertRaises(ValueError) as caught:
+            st.validate(site, "1.0.0")
+        self.assertEqual(st.failure_reason(caught.exception), "Unexpected asset path")
+
+    def test_unusable_hooks_are_refused(self):
+        good = self.hook("good")
+        for rows in (
+            [],
+            [good, good],
+            [{**good, "path": good["path"] + "/more"}],
+            [{**good, "path": None}],
+        ):
+            self.fake_t3(rows)
+            with self.assertRaisesRegex(ValueError, "no usable"):
+                self.app.find_hook()
+        self.fake_t3([good])
+        (self.root / "userdata/environment-id").write_text(str(uuid.uuid4()))
+        with self.assertRaisesRegex(ValueError, "Wrong workflow host"):
+            self.app.find_hook()
+
+    def test_failed_preparation_reports_a_safe_reason(self):
+        progress = self.app.live / "frontend-progress.json"
+        req = self.req()
+        self.write("bootstrap.ts", "dirty")
+        command = [sys.executable, str(st.HERE / "starter.py"), str(self.root), "step"]
+        run = lambda phase, body: (
+            subprocess.run(
+                [*command, phase, json.dumps(body), str(os.getpid())],
+                stdout=subprocess.PIPE,
+            ).returncode
+        )
+        self.assertNotEqual(run("resolve", req), 0)
+        self.assertEqual(
+            st.read(progress),
+            {
+                "phase": "failed",
+                "step": "resolve",
+                "id": req["id"],
+                "reason": "Commit your edits before preparing",
+            },
+        )
+        progress.unlink()
+        self.assertNotEqual(run("resolve", {**req, "generation": "stale"}), 0)
+        self.assertFalse(progress.exists())
+
+    def test_failed_download_reports_the_distribution_reason(self):
+        gh = self.root / "gh"
+        gh.write_text("#!/bin/sh\necho '[]'\n")
+        gh.chmod(0o700)
+        config = st.read(self.root / "config.json")
+        st.save(
+            self.root / "config.json",
+            {**config, "distribution": "example/frontend", "private_gh": str(gh)},
+        )
+        for target, reason in (
+            ("1.0.1", "No published frontend for 1.0.1 in example/frontend"),
+            (
+                "1.0.1-nightly.20261216.1",
+                "Custom frontend releases require a stable version",
+            ),
+        ):
+            req = self.req(target=target)
+            starter = [sys.executable, str(st.HERE / "starter.py"), str(self.root)]
+            result = subprocess.run(
+                [*starter, "step", "resolve", json.dumps(req), str(os.getpid())],
+                stdout=subprocess.DEVNULL,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            progress = st.read(self.app.live / "frontend-progress.json")
+            self.assertEqual((progress["id"], progress["reason"]), (req["id"], reason))
+
+    def test_failure_reasons_leave_out_private_details(self):
+        for error, reason in (
+            (st.Refusal("Archive checksum mismatch"), "Archive checksum mismatch"),
+            (ValueError("/Volumes/private/x is not in y"), "Unexpected ValueError."),
+            (
+                subprocess.CalledProcessError(2, ["/private/bin/git", "secret"]),
+                "git exited with status 2.",
+            ),
+            (
+                OSError(28, "No space left on device", "/private/x"),
+                "No space left on device.",
+            ),
+            (URLError("https://private.invalid"), "The network is unavailable."),
+            (
+                json.JSONDecodeError("secret", "secret", 0),
+                "Unexpected JSONDecodeError.",
+            ),
+            (KeyError("secret"), "Unexpected KeyError."),
+        ):
+            self.assertEqual(st.failure_reason(error), reason)
 
     def test_dirty_source_conflict_missing_and_moved_tag(self):
         old = st.digest(self.app.live)

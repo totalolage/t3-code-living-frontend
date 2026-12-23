@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import uuid
 from pathlib import Path
 
@@ -19,11 +20,18 @@ FIRST = "0.1.16"
 PIN = "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
 RECIPE = 1
 STEPS = ["resolve", "rebase", "check", "build", "verify"]
+HOOK = "frontend-hook.json"
+# Written into the live folder after publication, so they are outside its digest.
+LOCAL_FILES = ("frontend-progress.json", HOOK)
+
+
+class Refusal(ValueError):
+    """A stop this tool explains itself. The page may show its message, so keep paths out."""
 
 
 def require(condition, reason):
     if not condition:
-        raise ValueError(reason)
+        raise Refusal(reason)
 
 
 def read(path):
@@ -56,11 +64,26 @@ def digest(root):
     h = hashlib.sha256()
     for path in sorted(root.rglob("*")):
         require(not path.is_symlink(), "Unexpected symlink")
-        if path.is_file() and path != root / "frontend-progress.json":
+        if path.is_file() and path not in [root / name for name in LOCAL_FILES]:
             h.update(os.fsencode(path.relative_to(root)) + b"\0")
             with path.open("rb") as stream:
                 h.update(hashlib.file_digest(stream, "sha256").digest())
     return h.hexdigest()
+
+
+def failure_reason(error):
+    """Explain a failed step to the page without commands, output or file paths."""
+    if isinstance(error, urllib.error.HTTPError):
+        return f"The server answered with HTTP {error.code}."
+    if isinstance(error, (urllib.error.URLError, TimeoutError)):
+        return "The network is unavailable."
+    if isinstance(error, subprocess.CalledProcessError):
+        return f"{Path(str(error.cmd[0])).name} exited with status {error.returncode}."
+    if isinstance(error, OSError) and error.strerror:
+        return error.strerror + "."
+    if isinstance(error, Refusal):
+        return str(error)[:300]
+    return f"Unexpected {type(error).__name__}."
 
 
 def exchange(left, right):
@@ -84,7 +107,7 @@ def validate(root, target):
             path.startswith("/assets/")
             and ".." not in path
             and (root / path[1:]).is_file(),
-            "Unexpected asset path " + path,
+            "Unexpected asset path",
         )
     require(
         any(
@@ -351,10 +374,100 @@ class Installation:
         )
         guard()
         if self.live.exists():
-            exchange(self.live, new)
+            self.swap(new)
         else:
             new.rename(self.live)
         return marker
+
+    def swap(self, new):
+        """Put a new build live. No backup may ever hold the hook, even after a crash."""
+        (self.live / HOOK).unlink(missing_ok=True)
+        try:
+            exchange(self.live, new)
+        finally:
+            self.place_hook()
+
+    def place_hook(self):
+        """Copy the installation's hook beside the live build if it is not there."""
+        try:
+            if (
+                (self.root / HOOK).is_file()
+                and self.live.is_dir()
+                and not (self.live / HOOK).exists()
+            ):
+                self.write_private(self.live / HOOK, (self.root / HOOK).read_text())
+        except OSError as error:
+            # The build is already live. The next command tries again.
+            print(
+                "Could not place the update hook:",
+                failure_reason(error),
+                file=sys.stderr,
+            )
+
+    def find_hook(self):
+        """Ask the running T3 for this workflow's private hook. Never print it."""
+        require(self.host() == self.config["host"], "Wrong workflow host")
+        t3 = shutil.which("t3", path=self.config["path"])
+        require(t3, "The t3 command is not on the saved PATH")
+        result = subprocess.run(
+            [t3, "workflow", "hooks", "--base-dir", self.config["home"], "--json"],
+            cwd=self.root,
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=True,
+        )
+        paths = [
+            row.get("path")
+            for row in json.loads(result.stdout)
+            if row.get("workflow") == "frontend-v1" and row.get("name") == "update"
+        ]
+        require(
+            len(paths) == 1
+            and isinstance(paths[0], str)
+            and re.fullmatch(
+                r"/api/hooks/wf-frontend-v1\.update/[\w-]+", paths[0], re.A
+            ),
+            "T3 lists no usable frontend-v1 update hook",
+        )
+        return {"host": self.config["host"], "path": paths[0]}
+
+    def save_hook(self, hook):
+        self.write_private(self.root / HOOK, json.dumps(hook))
+        if self.live.is_dir():
+            self.write_private(self.live / HOOK, json.dumps(hook))
+
+    def write_private(self, path, text):
+        tmp = self.root / ("." + uuid.uuid4().hex)
+        with open(
+            os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
+        ) as file:
+            file.write(text)
+        tmp.replace(path)
+
+    def publish_with_hook(self, action):
+        try:
+            hook = self.find_hook()
+        except (
+            OSError,
+            ValueError,
+            AttributeError,
+            TypeError,
+            subprocess.SubprocessError,
+        ) as error:
+            hook = None
+            print(
+                "Could not read the update hook:",
+                failure_reason(error),
+                "Run the link action after fixing this, or paste the hook in Settings → App.",
+                file=sys.stderr,
+            )
+        if hook:
+            self.save_hook(hook)
+        self.local(action)
+        self.place_hook()
 
     def confirm(self, marker):
         record = read(self.root / (marker["generation"] + ".json"))
@@ -682,9 +795,9 @@ class Installation:
                     self.running(pid) == target and self.live_marker() == marker,
                     "Desktop changed",
                 )
-                exchange(self.live, new)
+                self.swap(new)
                 return
-            raise ValueError("No compatible healthy backup. Restore Bundled Frontend.")
+            raise Refusal("No compatible healthy backup. Restore Bundled Frontend.")
         req = {
             "action": "activate",
             "id": str(uuid.uuid4()),
@@ -723,6 +836,8 @@ def main(root, action, *args):
         fcntl.flock(lock, fcntl.LOCK_SH if read_only else fcntl.LOCK_EX)
         # If the workflow is cancelled, a surviving build must finish before another writer.
         install.lock_fds = (lock.fileno(),)
+        if not read_only:
+            install.place_hook()
         if action == "subscribe":
             print("Release folder:", install.live)
         elif action == "releases":
@@ -749,9 +864,11 @@ def main(root, action, *args):
                 os.dup2(log.fileno(), 2)
                 request = json.loads(body)
 
-                def progress(label):
+                def progress(label, **failure):
+                    # A preparation has no progress view, but its dialog needs the reason.
+                    actions = ("activate", "prepare") if failure else ("activate",)
                     if (
-                        request.get("action") == "activate"
+                        request.get("action") in actions
                         and install.live.exists()
                         and request.get("generation")
                         == install.live_marker()["generation"]
@@ -760,24 +877,30 @@ def main(root, action, *args):
                     ):
                         save(
                             install.live / "frontend-progress.json",
-                            {"phase": label, "id": request["id"]},
+                            {"phase": label, "id": request["id"], **failure},
                         )
 
                 progress(phase)
                 try:
                     print(json.dumps(install.step(phase, request, int(pid))))
-                except Exception:
-                    progress("failed")
+                except Exception as error:
+                    progress("failed", step=phase, reason=failure_reason(error))
                     raise
         elif action in ("publish", "rollback"):
-            install.local(action)
+            install.publish_with_hook(action)
+        elif action == "link":
+            require(install.live.is_dir(), "Publish a frontend first")
+            install.save_hook(install.find_hook())
+            print("Update hook saved. Reload T3 to use it.")
         elif action == "branch":
             print(read(root / "baseline.json")["branch"])
         else:
             raise ValueError(
-                "Expected init, subscribe, releases, setup, workflow, publish, branch, accept-resolution or rollback"
+                "Expected init, subscribe, releases, setup, workflow, publish, link, branch, accept-resolution or rollback"
             )
 
 
 if __name__ == "__main__":
+    # The workflow runs this file directly. Modules that import starter must share its classes.
+    sys.modules["starter"] = sys.modules["__main__"]
     main(*sys.argv[1:])
