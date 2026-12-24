@@ -269,6 +269,23 @@ class Releases(unittest.TestCase):
         self.assertEqual(pending, ["publish", "cleanup"])
         self.assertIn("      queue: max\n", jobs["publish"])
 
+    def test_publisher_restores_exactly_what_the_build_saved(self):
+        workflow = (
+            Path(ci.__file__).parent / ".github/workflows/frontend-release.yml"
+        ).read_text()
+        if "  cascade:" in workflow:
+            return
+        build = workflow.split("  build:\n")[1].split("  publish:\n")[0]
+        publish = workflow.split("  publish:\n")[1]
+        run = "frontend-${{ matrix.target }}-${{ github.run_id }}-"
+        for job, action in ((build, "save"), (publish, "restore")):
+            step = job.split(f"actions/cache/{action}@v4\n")[1].split("      - ")[0]
+            self.assertIn(f"          key: {run}${{{{ github.run_attempt }}}}\n", step)
+            # The path is part of a cache's identity.
+            self.assertIn("          path: implementation/output/\n", step)
+        self.assertIn(f"          restore-keys: {run}\n", publish)
+        self.assertNotIn("contents: write", build)
+
     def test_cleanup_and_publication_share_the_same_target_lock(self):
         workflow = (
             Path(ci.__file__).parent / ".github/workflows/frontend-release.yml"
