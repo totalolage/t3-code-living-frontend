@@ -1,0 +1,27 @@
+.github/workflows/frontend-parent.yml
+  s_36bd6cade62353::t_35bb40b2fd2266 74
+.github/workflows/frontend-pr.yml
+  s_36bd6cade62353::t_bedd5de3eb32fb 38
+.github/workflows/frontend-release.yml
+  s_36bd6cade62353::t_3720eb895ab461 115
+swap.sh
+  s_36bd6cade62353::t_db60b1c5267c4a 1-10
+test_ci_release.py
+  s_36bd6cade62353::t_b224e9a278c428 293-304
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "489127af238ff4532aaf268a98a97ca48d96eb14",
+  "prompts": {},
+  "sessions": {
+    "s_36bd6cade62353": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "069b4279-ddd0-42cb-81d3-a7dd96cc5871",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <41711263+totalolage@users.noreply.github.com>"
+    }
+  }
+}
