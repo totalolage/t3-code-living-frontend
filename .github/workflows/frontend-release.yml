@@ -122,14 +122,6 @@ jobs:
         with:
           key: frontend-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: implementation/output/
-      # Saving only warns when it fails. Fail the build, so its publisher ignores an earlier attempt.
-      - uses: actions/cache/restore@v4
-        if: always()
-        with:
-          key: frontend-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: implementation/output/
-          lookup-only: true
-          fail-on-cache-miss: true
 
   publish:
     needs: [plan, build]
@@ -156,13 +148,11 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: orchestration
           persist-credentials: false
-      # When only this job is run again, the prefix finds the newest build. A failed build has to
-      # match exactly, or an earlier attempt could be published in its place.
+      # Only the build of this attempt. After a failed publication, run all jobs again.
       - uses: actions/cache/restore@v4
         continue-on-error: true
         with:
           key: frontend-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ${{ needs.build.result == 'success' && format('frontend-{0}-{1}-', matrix.target, github.run_id) || '' }}
           path: implementation/output/
       - name: Publish or report failure
         env:
