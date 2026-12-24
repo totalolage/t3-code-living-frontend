@@ -1,0 +1,21 @@
+.github/workflows/frontend-release.yml
+  s_8ce0f326eac6ac::t_de85e53ee1dbda 125-132,159-160,165
+test_ci_release.py
+  s_8ce0f326eac6ac::t_ffc2d2784a9337 280-287,290-296
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "160474b3817db8848d1fc7289a2a1058c1edcc80",
+  "prompts": {},
+  "sessions": {
+    "s_8ce0f326eac6ac": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a81c-3c4b-7b60-a91f-ba0fb894c765",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <41711263+totalolage@users.noreply.github.com>"
+    }
+  }
+}
