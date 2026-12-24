@@ -116,14 +116,12 @@ jobs:
         with:
           node-version: ${{ steps.prepare.outputs.node }}
       - run: python3 ../orchestration/ci_release.py build
-      - uses: actions/upload-artifact@v4
+      # A cache, because a private repository's artifacts fill the account's small storage quota.
+      - uses: actions/cache/save@v4
         if: always()
         with:
-          name: frontend-${{ matrix.target }}
+          key: frontend-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: implementation/output/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
 
   publish:
     needs: [plan, build]
@@ -150,10 +148,11 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: orchestration
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      # Only the build of this attempt. After a failed publication, run all jobs again.
+      - uses: actions/cache/restore@v4
         continue-on-error: true
         with:
-          name: frontend-${{ matrix.target }}
+          key: frontend-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: implementation/output/
       - name: Publish or report failure
         env:

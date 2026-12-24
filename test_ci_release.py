@@ -269,6 +269,27 @@ class Releases(unittest.TestCase):
         self.assertEqual(pending, ["publish", "cleanup"])
         self.assertIn("      queue: max\n", jobs["publish"])
 
+    def test_publisher_restores_only_the_build_of_its_own_attempt(self):
+        workflow = (
+            Path(ci.__file__).parent / ".github/workflows/frontend-release.yml"
+        ).read_text()
+        if "  cascade:" in workflow:
+            return
+        build = workflow.split("  build:\n")[1].split("  publish:\n")[0]
+        publish = workflow.split("  publish:\n")[1]
+        key = "frontend-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}"
+        (saved,) = build.split("actions/cache/")[1:]
+        (restored,) = publish.split("actions/cache/")[1:]
+        self.assertTrue(saved.startswith("save@v4\n        if: always()\n"))
+        self.assertTrue(restored.startswith("restore@v4\n"))
+        for step in (saved, restored):
+            self.assertIn(f"          key: {key}\n", step)
+            # The path is part of a cache's identity.
+            self.assertIn("          path: implementation/output/\n", step)
+        # A lost build must fail its release, not publish the build of an earlier attempt.
+        self.assertNotIn("restore-keys", publish)
+        self.assertNotIn("contents: write", build)
+
     def test_cleanup_and_publication_share_the_same_target_lock(self):
         workflow = (
             Path(ci.__file__).parent / ".github/workflows/frontend-release.yml"
