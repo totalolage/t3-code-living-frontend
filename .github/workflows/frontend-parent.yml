@@ -71,6 +71,7 @@ jobs:
       - run: python3 ../orchestration/parent_ci.py validate
       - id: prepare
         run: python3 ../orchestration/ci_release.py prepare
+      - run: bash ../orchestration/swap.sh
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ steps.prepare.outputs.node }}

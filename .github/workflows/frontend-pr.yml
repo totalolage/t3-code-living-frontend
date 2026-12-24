@@ -35,6 +35,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 ../orchestration/ci_release.py pr-prepare
+      - run: bash ../orchestration/swap.sh
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ steps.prepare.outputs.node }}
