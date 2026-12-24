@@ -290,6 +290,18 @@ class Releases(unittest.TestCase):
         self.assertNotIn("restore-keys", publish)
         self.assertNotIn("contents: write", build)
 
+    def test_every_hosted_build_gets_swap_first(self):
+        folder = Path(ci.__file__).parent / ".github/workflows"
+        for file in folder.glob("frontend-*.yml"):
+            workflow = file.read_text()
+            if "  cascade:" in workflow:
+                continue
+            with self.subTest(file.name):
+                before, build, _ = workflow.partition("ci_release.py build\n")
+                self.assertTrue(build)
+                job = before.rsplit("    steps:\n", 1)[1]
+                self.assertIn("      - run: bash ../orchestration/swap.sh\n", job)
+
     def test_cleanup_and_publication_share_the_same_target_lock(self):
         workflow = (
             Path(ci.__file__).parent / ".github/workflows/frontend-release.yml"
