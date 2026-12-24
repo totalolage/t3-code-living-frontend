@@ -277,13 +277,23 @@ class Releases(unittest.TestCase):
             return
         build = workflow.split("  build:\n")[1].split("  publish:\n")[0]
         publish = workflow.split("  publish:\n")[1]
-        run = "frontend-${{ matrix.target }}-${{ github.run_id }}-"
-        for job, action in ((build, "save"), (publish, "restore")):
-            step = job.split(f"actions/cache/{action}@v4\n")[1].split("      - ")[0]
-            self.assertIn(f"          key: {run}${{{{ github.run_attempt }}}}\n", step)
+        key = "frontend-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}"
+        saved, checked = build.split("actions/cache/")[1:]
+        restored = publish.split("actions/cache/")[1].split("      - ")[0]
+        self.assertTrue(saved.startswith("save@v4\n        if: always()\n"))
+        self.assertTrue(checked.startswith("restore@v4\n        if: always()\n"))
+        self.assertTrue(restored.startswith("restore@v4\n"))
+        for step in (saved, checked, restored):
+            self.assertIn(f"          key: {key}\n", step)
             # The path is part of a cache's identity.
             self.assertIn("          path: implementation/output/\n", step)
-        self.assertIn(f"          restore-keys: {run}\n", publish)
+        # A build whose save is lost fails, and then no earlier attempt may stand in for it.
+        self.assertIn("          fail-on-cache-miss: true\n", checked)
+        self.assertIn(
+            "          restore-keys: ${{ needs.build.result == 'success' && "
+            "format('frontend-{0}-{1}-', matrix.target, github.run_id) || '' }}\n",
+            restored,
+        )
         self.assertNotIn("contents: write", build)
 
     def test_cleanup_and_publication_share_the_same_target_lock(self):
