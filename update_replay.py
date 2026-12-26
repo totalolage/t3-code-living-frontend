@@ -21,6 +21,7 @@ CONFLICTS = """\
 """.strip()
 
 LOGIC = "apps/web/src/components/desktopUpdate.logic.ts"
+CONNECTIONS = "apps/web/src/components/settings/ConnectionsSettings.logic.ts"
 SETTINGS = "apps/web/src/components/settings/SettingsPanels.tsx"
 SWITCH = "apps/web/src/components/settings/UpdateTrackSwitchDialog.tsx"
 PILL = "apps/web/src/components/sidebar/SidebarUpdatePill.tsx"
@@ -32,6 +33,37 @@ EXPECTED_BLOBS = {
     SWITCH: "9e598b1d89f93212e72a441ae7de290596a123b7",
     PILL: "a008b17c8650c200763011bdb03531af99fde3a5",
     HOOK: "89f2778432ae1bd7f48eaee1d9ea1a99acc9c664",
+}
+
+
+CONFLICTS_018 = """\
+100644 ad7a5432b4fd17c2c110a9b37e2cf271ba9d5fc7 1\tapps/web/src/components/desktopUpdate.logic.ts
+100644 b299f238b269963be0090982c414b745e3970e43 2\tapps/web/src/components/desktopUpdate.logic.ts
+100644 4d841b769ec7e66136c373acb9d7780281097da6 3\tapps/web/src/components/desktopUpdate.logic.ts
+100644 4bc44cbacc05461ff2f30fd7908158080ce23796 1\tapps/web/src/components/settings/ConnectionsSettings.logic.ts
+100644 7610a2a7b822e418a2a2b72aa48d5dc1e43e9e6a 2\tapps/web/src/components/settings/ConnectionsSettings.logic.ts
+100644 070294f98b80f31fbb91a6e6a4556f2d55b225b2 3\tapps/web/src/components/settings/ConnectionsSettings.logic.ts
+100644 f6fa7382496c2198b297e319886bf4a08970eb92 1\tapps/web/src/components/settings/SettingsPanels.tsx
+100644 7cb7dc2b2e2abb8acacf48bc73791315e9331c24 2\tapps/web/src/components/settings/SettingsPanels.tsx
+100644 c3e3d2d6a4d0e1bf3be5ba23e0eba31c41a28801 3\tapps/web/src/components/settings/SettingsPanels.tsx
+100644 7ed72cfa3f02cda245671fa36b815c3bbc416dcb 1\tapps/web/src/components/settings/UpdateTrackSwitchDialog.tsx
+100644 09db3b555643001b523f9cae09f7f496fe0e9894 2\tapps/web/src/components/settings/UpdateTrackSwitchDialog.tsx
+100644 3f5ed56f2c9d1dabbf568a0d869eaa21a0493123 3\tapps/web/src/components/settings/UpdateTrackSwitchDialog.tsx
+100644 bf95ddc2484ff00fb8da71ada3aa3ffa9a491888 1\tapps/web/src/components/sidebar/SidebarUpdatePill.tsx
+100644 1c2d737e31dbaa4b77359a0860cd948e1344f62e 2\tapps/web/src/components/sidebar/SidebarUpdatePill.tsx
+100644 d65ae4b9ed0c7974794ff592d7cb82120d3f1294 3\tapps/web/src/components/sidebar/SidebarUpdatePill.tsx
+100644 22f5629239cc72661debaf17746fabb108ea6018 1\tapps/web/src/components/sidebar/useUpdateEverything.ts
+100644 2ca896a6aeecb2f0a2feafa95bc52d2cb0573207 2\tapps/web/src/components/sidebar/useUpdateEverything.ts
+100644 25d25741d57eda734db17d436912d42cc4a19850 3\tapps/web/src/components/sidebar/useUpdateEverything.ts
+""".strip()
+
+EXPECTED_BLOBS_018 = {
+    LOGIC: "d5e68c411663f1176f456e5d5ce5dd70046b1b89",
+    CONNECTIONS: "b85ae351ae57ca61f144fa387b3e3df1c08a092b",
+    SETTINGS: "cf09b2d8a5de846c23f06c7e8e0a86538c775172",
+    SWITCH: "0a3deffb3f3dae1d3a8c5b9444f6fe4a185eb0be",
+    PILL: "7b3a6a935a0ef41a46d870d1b87d55bce80290c1",
+    HOOK: "b607cfed9dcdc253ec28e4c97e48feb1c2060153",
 }
 
 
@@ -163,6 +195,24 @@ import { desktopTrackMismatchText } from "@t3tools/client-runtime/state/server";
             "    const result = await bridge.installUpdate(await prepare(expectedVersion));",
             1,
         )
+    )
+
+
+def _rewrite_connections(source):
+    return source.replace(
+        'import {\n  getDesktopUpdateDownloadedVersion,',
+        'import { installed, isDownloadedInstallState, isInstallReady } from "../../fork";\n'
+        'import {\n  getDesktopUpdateDownloadedVersion,',
+        1,
+    ).replace(
+        "  const action = resolveDesktopUpdateButtonAction(state);",
+        """  const action = resolveDesktopUpdateButtonAction(state);
+  if (installed() && isDownloadedInstallState(state) && !isInstallReady(state)) {
+    return resolve(
+      msg`Update ${{ version: state.downloadedVersion ?? "" }} waiting for custom frontend`,
+    );
+  }""",
+        1,
     )
 
 
@@ -670,17 +720,24 @@ def resolve_reviewed_conflicts(install, tree):
     def git(*args):
         return install.git(*args, cwd=tree)
 
-    if git("ls-files", "--unmerged") != CONFLICTS:
+    conflicts = git("ls-files", "--unmerged")
+    if conflicts == CONFLICTS:
+        expected = EXPECTED_BLOBS
+        rewriters = REWRITERS
+    elif conflicts == CONFLICTS_018:
+        expected = EXPECTED_BLOBS_018
+        rewriters = {**REWRITERS, CONNECTIONS: _rewrite_connections}
+    else:
         return False
 
-    paths = sorted({row.split("\t")[1] for row in CONFLICTS.splitlines()})
+    paths = sorted({row.split("\t")[1] for row in conflicts.splitlines()})
     git("checkout", "--ours", "--", *paths)
-    for path, rewrite in REWRITERS.items():
+    for path, rewrite in rewriters.items():
         target = tree / path
         target.write_text(rewrite(target.read_text()))
 
     # Reject even a partial substitution before staging and restore conflict markers.
-    for path, expected_blob in EXPECTED_BLOBS.items():
+    for path, expected_blob in expected.items():
         if git("hash-object", path) != expected_blob:
             git("checkout", "-m", "--", *paths)
             return False

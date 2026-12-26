@@ -1,11 +1,10 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { expect, it } from "vite-plus/test";
 
 import { DraftId, useComposerDraftStore } from "./composerDraftStore";
 import { deliverFixPrompt } from "./forkFix";
 
-function recordThreads(existing: DraftId | ReturnType<typeof scopeThreadRef> | null) {
+function recordThreads(existing: DraftId | ReturnType<typeof parseScopedThreadKey>) {
   const calls: Array<string> = [];
   return {
     calls,
@@ -24,7 +23,8 @@ const promptOf = (target: Parameters<typeof deliverFixPrompt>[1]["existing"]) =>
   target && useComposerDraftStore.getState().getComposerDraft(target)?.prompt;
 
 it("shows the existing thread and keeps what is written there", async () => {
-  const thread = scopeThreadRef(EnvironmentId.make("fix-env"), ThreadId.make("fix-thread"));
+  const thread = parseScopedThreadKey("fix-env:fix-thread");
+  if (!thread) throw new Error("Invalid test thread key");
   useComposerDraftStore.getState().setPrompt(thread, "My own text\n");
   const { calls, threads } = recordThreads(thread);
 
