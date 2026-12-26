@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useRouter } from "@tanstack/react-router";
 import { createElement, useEffect, useState } from "react";
 
@@ -15,7 +15,7 @@ import { resolveThreadActionProjectRef } from "./lib/chatThreadActions";
 import { dispatchSnapShotComposerFocus } from "./lib/desktopSnapShot";
 import { buildThreadRouteParams } from "./threadRoutes";
 
-type FixTarget = DraftId | ScopedThreadRef;
+type FixTarget = DraftId | ReturnType<typeof scopeThreadRef>;
 
 /** Adds the prompt below anything already written. Resolves to null when no thread can take it. */
 export async function deliverFixPrompt(

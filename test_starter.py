@@ -34,6 +34,36 @@ class UpdateReplay(unittest.TestCase):
             )
             install.git.assert_called_once_with("ls-files", "--unmerged", cwd=Path("."))
 
+    def test_018_requires_the_reviewed_connection_label(self):
+        import update_replay as replay
+
+        install = Mock()
+        install.git.return_value = replay.CONFLICTS_018.replace(
+            next(row.split()[1] for row in replay.CONFLICTS_018.splitlines()
+                 if row.endswith(replay.CONNECTIONS)), "0" * 40
+        )
+        self.assertFalse(replay.resolve_reviewed_conflicts(install, Path(".")))
+        install.git.assert_called_once_with("ls-files", "--unmerged", cwd=Path("."))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            for path in replay.EXPECTED_BLOBS_018:
+                target = tree / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("missing the expected content")
+
+            def git(*args, cwd):
+                if args[0] == "ls-files":
+                    return replay.CONFLICTS_018
+                if args[0] == "hash-object":
+                    if args[1] == replay.CONNECTIONS:
+                        return "0" * 40
+                    return replay.EXPECTED_BLOBS_018[args[1]]
+
+            install.git.side_effect = git
+            self.assertFalse(replay.resolve_reviewed_conflicts(install, tree))
+            self.assertEqual(install.git.call_args.args[:3], ("checkout", "-m", "--"))
+
     def test_partial_hook_edit_stays_unmerged_and_restores_markers(self):
         import update_replay
 
