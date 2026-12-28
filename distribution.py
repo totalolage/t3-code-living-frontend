@@ -66,7 +66,7 @@ def release_config(repo, *options):
     return config
 
 
-def private_fetch(gh, endpoint, limit, destination, *, binary=False):
+def private_fetch(gh, endpoint, limit, destination, *, binary=False, token=None):
     # Let gh handle login and redirects. Never capture diagnostics or inherit
     # token overrides from the workflow environment.
     env = {
@@ -81,6 +81,8 @@ def private_fetch(gh, endpoint, limit, destination, *, binary=False):
         if key in os.environ
     }
     env.update(GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1")
+    if token:
+        env["GH_TOKEN"] = token
     args = [gh, "api", "--hostname", "github.com", endpoint]
     if binary:
         args.extend(["-H", "Accept: application/octet-stream"])
@@ -207,7 +209,7 @@ def verify_manifest(m, repo, rev, target):
     return m
 
 
-def latest(repo, target, scratch, gh):
+def latest(repo, target, scratch, gh, *, token=None):
     require(is_stable(target), "Custom frontend releases require a stable version")
     # GitHub does not list releases newest first, so compare creation times.
     prefix = f"frontend-v{target}-"
@@ -217,7 +219,7 @@ def latest(repo, target, scratch, gh):
     for page in range(1, 11):
         endpoint = f"repos/{repo}/releases?per_page=100&page={page}"
         if gh:
-            private_fetch(gh, endpoint, 16 << 20, listing)
+            private_fetch(gh, endpoint, 16 << 20, listing, token=token)
         else:
             fetch(f"https://api.github.com/{endpoint}", 16 << 20, listing)
         rows = read(listing)
@@ -250,7 +252,7 @@ def latest(repo, target, scratch, gh):
     return rev, row
 
 
-def fetch_asset(repo, tag, release, path, limit, gh):
+def fetch_asset(repo, tag, release, path, limit, gh, *, token=None):
     if not gh:
         url = f"https://github.com/{repo}/releases/download/{tag}/{path.name}"
         return fetch(url, limit, path)
@@ -260,7 +262,7 @@ def fetch_asset(repo, tag, release, path, limit, gh):
         f"Missing or invalid release asset {path.name}",
     )
     endpoint = f"repos/{repo}/releases/assets/{ids[0]}"
-    private_fetch(gh, endpoint, limit, path, binary=True)
+    private_fetch(gh, endpoint, limit, path, binary=True, token=token)
 
 
 def _rate_limit_retry_after_ms(error):
@@ -519,16 +521,20 @@ def unpack(archive, dist):
                     shutil.copyfileobj(src, out)
 
 
-def download(root, repo, target, gh=None):
+def release_key(repo, target, rev):
+    return hashlib.sha256(f"{repo}/frontend-v{target}-{rev}".encode()).hexdigest()
+
+
+def download(root, repo, target, gh=None, *, token=None):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         scratch = Path(tmp)
-        rev, release = latest(repo, target, scratch, gh)
+        rev, release = latest(repo, target, scratch, gh, token=token)
         tag = f"frontend-v{target}-{rev}"
-        key = hashlib.sha256(f"{repo}/{tag}".encode()).hexdigest()
+        key = release_key(repo, target, rev)
         tree = root / ("release-" + key)
 
         def asset(path, limit):
-            return fetch_asset(repo, tag, release, path, limit, gh)
+            return fetch_asset(repo, tag, release, path, limit, gh, token=token)
 
         manifest = scratch / "frontend.json"
         asset(manifest, 16384)
@@ -584,7 +590,12 @@ def step(install, phase, req, guard):
         if req["action"] == "activate" and pin.exists():
             job = read(pin)
         else:
-            job = download(root, repo, target, gh)
+            token = os.getenv("GH_TOKEN") if install.expected_key else None
+            job = download(root, repo, target, gh, token=token)
+        require(
+            not install.expected_key or job["key"] == install.expected_key,
+            "Selected release differs from the requested commit",
+        )
         save(request, dict(request=req, job=job, done=[]))
     state = read(request)
     job = state["job"]

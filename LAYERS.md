@@ -2,30 +2,30 @@
 
 An implementation is an independent Git repository. The public parent provides
 UI changes. Your repository controls its visibility, releases and update policy.
-You can start with Living Front-end for a blank customization or extend F8Y UI
-to inherit its personal changes. Only extend trusted public repositories.
+Start with Living Front-end for a blank customization or inherit changes from
+a trusted public parent.
 Private child repositories are supported. Parent discovery uses anonymous HTTPS.
 
-## Start a work implementation
+## Start a child layer
 
-From a clone of Living Front-end or F8Y UI, with Git identity configured,
+From a clone of the frontend you want to extend, with Git identity configured,
 Python 3.11+, Git and an authenticated GitHub CLI, run the following. Substitute
 your own owner and repository. Use a new directory outside the clone.
 
 ```sh
-./t3-frontend init ../work-ui --extends totalolage/t3-code-f8y-ui
-cd ../work-ui
-gh repo create OWNER/work-ui --private --source=. --remote=origin --push
+./t3-frontend init ../my-ui --extends OWNER/parent-ui
+cd ../my-ui
+gh repo create OWNER/my-ui --private --source=. --remote=origin --push
 gh variable set FRONTEND_RELEASES --body true
 gh workflow run frontend-release.yml --ref main -f version=0.1.16
 ```
 
 Enable Issues and Actions and allow Actions to update main. Dispatch the version
 you actually run. The first push may precede the variable. Use [private
-subscriptions](PRIVATE.md) on the work desktop after publication. Keep the
-work clone and its source checkout on the work machine.
+subscriptions](PRIVATE.md) on the desktop after publication. Keep a
+private clone and its source checkout on a machine allowed to hold them.
 
-## Edit and ship
+## Edit locally
 
 Install the Node, pnpm and Vite+ versions specified in the base T3 checkout
 (package.json and pnpm-workspace.yaml). Put node and vp on PATH. From the
@@ -44,27 +44,73 @@ editable base is T3 v0.1.16. CI replays the series for newer desktop versions.
 Use a compatible desktop for local development. Stop dev before publishing and
 switch back to the installed folder for ordinary use.
 
-```sh
-# Stage any new files explicitly in the source checkout
-git -C "$src" diff HEAD
-./t3-frontend publish -m "Add work shortcuts"
-```
+`source` also creates the checkout without starting a server. Run it again after
+changing the lock or a patch. Earlier checkouts stay on disk. `dev` fast-forwards
+a clean main from origin. If origin advances while you edit, capture and commit
+locally, rebase on origin/main and verify the combined source before pushing.
 
-Publish includes committed edits, staged new files and tracked working changes,
-including deletions. Inspect the diff and status for unintended files first.
-The command checks patch replay, commits only your patch on main and pushes to
-origin. It never pushes to a parent. The hosted release is a separate build.
-For local review use ./t3-frontend capture instead, then inspect, commit and
-push the packaging diff with Git. Capture and publish support one local patch.
-Restart dev after changing the lock or patch. Each combination gets a separate
-source directory, and earlier checkouts stay on disk.
+## Release a change
 
-Dev fast-forwards clean main from origin. If origin advances while you edit,
-capture and commit locally, fetch and rebase on origin/main, then verify the
-combined source before pushing. If a push failed after a commit, retry with Git.
-A lock change can conflict with your patch even when Git merges the packaging
-files cleanly. Keep the old source, resolve the customization against the new
-parent in a disposable checkout, and validate before replacing the patch.
+Run commands from this layer's repository root. A layer waits only for its
+own parent's release. It never reaches down. A child decides when to take a
+release in.
+
+1. Run `src=$(./t3-frontend source)` and edit in `"$src"`. Stage new files
+   explicitly with `git -C "$src" add <paths>`. Check status and the diff
+   against HEAD. Add user-visible strings to every translation catalog.
+2. Stop dev and run `./t3-frontend capture` with a clean packaging checkout.
+   This replaces the last patch in `frontend.yaml` relative to the state just
+   before it. It includes committed edits, staged additions and tracked working
+   changes, including deletions. Inspect the patch and commit it locally.
+   For a tooling-only change, commit the packaging edits directly.
+3. Run `./t3-frontend test --version X --browser PATH ...` for the current
+   stable T3 version. Use browser paths relative to `apps/web`. Omitting
+   `--browser` skips that suite. The command replays HEAD, runs `vp i`, then
+   runs the check, web build, unit, browser and packaging suites in parallel.
+   Inspect each log and the printed `result.json`. Reproduce any suspected
+   known failure on the pinned parent's tree at the same T3 version before
+   calling it known. Set `FRONTEND_RUN` to a command prefix if needed. It is
+   split like shell arguments and applied separately to each heavy command.
+4. Get an independent review of the exact commit. Run `./t3-frontend replay
+   --version X`. Its tree hash **must equal the tested tree hash** in
+   `result.json` before pushing. Check the commit and version too. Retest
+   and repeat review after changes. Both commands default to the target in
+   `frontend.validation.json` when it matches the lock, otherwise the latest
+   eligible stable release. Each replay prints a fresh source path and keeps
+   earlier runs for inspection.
+5. Put the reviewed commit on this layer's `main`. Push it directly if the
+   branch allows that. If `main` takes pull requests only, push a branch, open
+   the pull request and merge it once its required check passes. A squash or
+   merge gives `main` a new commit, so run `git fetch` and confirm that
+   `git diff <reviewed> origin/main` is empty. If `main` had moved, test and
+   review the combined commit. Then wait for **Frontend releases** and the
+   published `frontend-vX-<commit>` with both assets, where `<commit>` is the
+   one on `main`.
+6. In a child taking this release, run `./t3-frontend pin`. If that child's
+   tools predate the command, take in the parent once with the snippet under
+   [inherited tooling](PARENTS.md#inherited-tooling-and-github-actions), or
+   let its **Frontend parent updates** job do it. `pin` requires the
+   parent's main commit to have a complete release for the latest stable T3.
+   Review the lock, managed files and validation record, including any new
+   files. Local patch edits are preserved. Commit and repeat testing, review,
+   replay and release there.
+7. On the desktop using this layer, with T3 running and a matching release
+   subscription, run `./t3-frontend install --wait STATE_DIR` from the clean
+   clone at origin/main. Supply the subscription directory containing
+   `config.json`. It waits up to an hour for the run and release for the
+   desktop version, invokes the starter and reports the active generation.
+   Look for its healthy marker within two minutes. GitHub CLI uses its active
+   account or `GH_TOKEN` for this command.
+
+Always capture from the older editable base. Regenerating a patch against a
+newer T3 produces a large, noisy diff. Replay uses a three-way merge. Lines
+next to upstream changes can conflict on every update. Choose stable neighbours
+for additions and prefer new files. When a structure is absent from the editable
+base, add a component or stylesheet beside it instead of editing it.
+
+`./t3-frontend publish -m "Add shortcuts"` combines capture, commit and push
+on main. It pushes only to this layer's origin. Use separate steps above when
+reviewing and testing before push.
 
 ## What is inherited
 
@@ -73,18 +119,14 @@ and patches: [] on separate lines. Each patch is a Git binary-capable diff
 against the previous layer, relative to the T3 source root.
 
 ```yaml
-extends: totalolage/t3-code-f8y-ui
+extends: OWNER/parent-ui
 patches:
   - patches/local.patch
 ```
 
 frontend.lock records the direct parent's main commit and its own committed
 ancestry in order. Builds verify every pin and apply the root integration,
-then each patch from oldest ancestor to child. Only the child patch is
-captured relative to the inherited Git commit. Parent code runs during builds
-and dev and can read private project files. Review the trust boundary before
-enabling [automatic updates](PARENTS.md). To try an update locally run
-`python3 -c 'from pathlib import Path; import toolkit; toolkit.refresh(Path.cwd())'`
-in a disposable packaging clone. Managed tooling follows the parent lock. GitHub Actions jobs
-come from Living Front-end on each run. See [inheritance and permissions](PARENTS.md)
-before enabling automation in a private repository.
+then each patch from oldest ancestor to child. Parent code runs during builds
+and dev and can read private project files. Managed tooling follows the parent
+lock. GitHub Actions jobs come from Living Front-end on each run. Review
+[inheritance and permissions](PARENTS.md) before enabling automatic updates.

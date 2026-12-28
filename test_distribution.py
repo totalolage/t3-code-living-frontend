@@ -89,6 +89,15 @@ class Distribution(unittest.TestCase):
             st.read(self.root / (marker["generation"] + ".json"))["commit"], ci.REV
         )
 
+    def test_requested_install_refuses_different_prepared_release(self):
+        self.run_steps("prepare", self.target)
+        self.install.expected_key = transport.release_key(
+            self.repo, self.target, "c" * 40
+        )
+        with self.assertRaisesRegex(ValueError, "requested commit"):
+            self.install.local("publish")
+        self.assertFalse(self.install.live.exists())
+
     def test_prepare_offline_activate_confirm_and_repeat(self):
         self.install.local("publish")
         old = self.run_steps("healthy", "1.0.0")
@@ -169,7 +178,8 @@ class Distribution(unittest.TestCase):
 import os, sys
 from pathlib import Path
 out = Path(__file__).parent
-assert not {"GH_TOKEN", "GITHUB_TOKEN", "GH_DEBUG"} & os.environ.keys()
+assert not {"GITHUB_TOKEN", "GH_DEBUG"} & os.environ.keys()
+assert os.getenv("GH_TOKEN") == ("override" if (out / "explicit").exists() else None)
 assert sys.argv[1:4] == ["api", "--hostname", "github.com"]
 endpoint = sys.argv[4]
 with (out / "calls").open("a") as log:
@@ -225,6 +235,20 @@ sys.stdout.buffer.write((out / name).read_bytes())
         self.install.local("publish")
         self.assertEqual(self.install.live_marker()["target"], self.target)
         self.fetch.assert_not_called()
+
+    def test_explicit_private_install_uses_token_only_for_download(self):
+        self.fake_gh()
+        (self.out / "explicit").touch()
+        os.environ["GH_TOKEN"] = "override"
+        self.root = self.root.parent / "private-install"
+        st.main(self.root, "subscribe", self.root.parent, self.repo, "--private")
+        os.environ["FRONTEND_INSTALL_KEY"] = transport.release_key(
+            self.repo, self.target, ci.REV
+        )
+        st.main(self.root, "publish")
+        marker = st.read(self.root / "live/frontend.json")
+        self.assertEqual(marker["key"], os.environ["FRONTEND_INSTALL_KEY"])
+        self.assertNotIn("override", (self.root / "config.json").read_text())
 
     def test_private_failures_and_return_to_public(self):
         self.fake_gh()
@@ -289,7 +313,7 @@ sys.stdout.buffer.write((out / name).read_bytes())
         # 2. Parent-only manifest published under child tag must fail verification.
         self.package("1.0.1")
         manifest = self.out / "frontend.json"
-        st.save(manifest, st.read(manifest) | dict(repo="totalolage/t3-code-f8y-ui"))
+        st.save(manifest, st.read(manifest) | dict(repo="owner/parent-ui"))
         parent_only = self.probe("1.0.1")
         self.assertEqual(parent_only["status"], "error")
         self.assertEqual(parent_only["ok"], False)

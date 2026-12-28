@@ -1,4 +1,5 @@
 author.py
+release.py
 ci_release.py
 distribution.py
 layers.py
@@ -12,6 +13,7 @@ frontend.test.mjs
 test_ci_release.py
 test_distribution.py
 test_layers.py
+test_release.py
 test_parent_ci.py
 test_starter.py
 test_cascade.py

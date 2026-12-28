@@ -1,16 +1,18 @@
 """Work only on the last layer of a pinned implementation."""
 
 import argparse
+import contextlib
 import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 import layers
 import toolkit
-from starter import Installation, read, require, save
+from starter import Installation, Refusal, read, require, save
 
 
 def git(cwd, *args):
@@ -73,15 +75,22 @@ def workspace(project):
     )
 
 
-def materialize(project):
-    root = workspace(project)
+def installation(root):
     root.mkdir(parents=True, exist_ok=True)
     save(
         root / "config.json",
         dict(home=str(root), path=os.environ["PATH"], git="git"),
     )
     app = Installation(root)
-    app.setup(project)
+    if "SSH_AUTH_SOCK" in os.environ:
+        app.env["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
+    return app
+
+
+def materialize(project):
+    app = installation(workspace(project))
+    with contextlib.redirect_stdout(sys.stderr):
+        app.setup(project)
     return app
 
 
@@ -105,7 +114,7 @@ def dev(project, port):
                 )
             ):
                 require(
-                    len(layers.manifest(project)["patches"]) == 1,
+                    layers.manifest(project)["patches"],
                     "Unpublished edits. Preserve your source changes before updating.",
                 )
                 patch, data = capture(project, root)
@@ -135,7 +144,7 @@ def dev(project, port):
 
 def capture(project, root):
     files = layers.manifest(project)["patches"]
-    require(len(files) == 1, "Capture requires exactly one local patch")
+    require(files, "Capture requires a local patch")
     baseline = read(root / "baseline.json")
     require(
         baseline["fingerprint"] == layers.fingerprint(project),
@@ -160,24 +169,30 @@ def capture(project, root):
         # Include committed changes, staged additions, and tracked worktree edits.
         index("read-tree", git(src, "write-tree"))
         index("add", "-u")
-        base = baseline["inherited"]
-        data = index(
-            "diff",
-            "--cached",
-            "--no-ext-diff",
-            "--no-renames",
-            "--binary",
-            "--full-index",
-            base,
-        )
+        patch = layers.safe(project, files[-1])
+        # Each nonempty patch contributes one commit to the assembled series.
+        base = baseline["tip"] + ("^" if patch.stat().st_size else "")
         tree = index("write-tree")
+        # A parent update can change blob IDs without changing any patch hunks.
+        if tree == index("rev-parse", baseline["tip"] + "^{tree}"):
+            data = patch.read_bytes()
+        else:
+            data = index(
+                "diff",
+                "--cached",
+                "--no-ext-diff",
+                "--no-renames",
+                "--binary",
+                "--full-index",
+                base,
+            )
         file = Path(tmp) / "check.patch"
         file.write_bytes(data)
         index("read-tree", base)
         if data:
             index("apply", "--cached", file)
         require(index("write-tree") == tree, "Captured patch failed replay")
-    return layers.safe(project, files[0]), data
+    return patch, data
 
 
 def publish(project, root, message):
@@ -211,6 +226,15 @@ def main():
     sub.add_parser("publish").add_argument(
         "-m", "--message", default="Update frontend customizations"
     )
+    for action in ("replay", "test"):
+        command = sub.add_parser(action)
+        command.add_argument("--version")
+        if action == "test":
+            command.add_argument("--browser", nargs="+", action="extend", default=[])
+    sub.add_parser("pin")
+    sub.add_parser("install").add_argument(
+        "--wait", type=Path, required=True, metavar="STATE_DIR"
+    )
     args = parser.parse_args()
     project = Path.cwd()
     if args.action == "init":
@@ -226,6 +250,20 @@ def main():
         patch.write_bytes(data)
         print("Review and commit", patch)
     elif args.action == "source":
-        print(workspace(project) / "source")
-    else:
+        print(materialize(project).repo)
+    elif args.action == "publish":
         publish(project, workspace(project), args.message)
+    else:
+        import release
+
+        try:
+            if args.action == "pin":
+                release.pin(project)
+            elif args.action == "install":
+                release.install(project, args.wait.expanduser().resolve())
+            else:
+                run, tree, result = release.replay(project, args.version)
+                if args.action == "test":
+                    release.test(project, run, tree, result, args.browser)
+        except Refusal as error:
+            parser.exit(1, f"{error}\n")

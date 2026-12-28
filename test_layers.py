@@ -4,10 +4,12 @@ import toolkit
 import subprocess
 import tempfile
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import author
+import release
 import layers
 import starter as st
 from author import git
@@ -112,6 +114,70 @@ class Layers(unittest.TestCase):
         self.assertEqual((new.repo / "extension").read_text(), "work\n")
         self.assertEqual(new.git("rev-list", "--count", st.PIN + "..HEAD"), "3")
         self.assertFalse(layers.refresh(self.work))
+
+    def test_capture_only_last_patch(self):
+        manifest = self.work / "frontend.yaml"
+        manifest.write_text(manifest.read_text() + "  - last.patch\n")
+        first = self.work / "patches/local.patch"
+        self.addition(first, "early", "first")
+        original = first.read_bytes()
+        last = self.work / "last.patch"
+        last.touch()
+        commit(self.work)
+        git(self.remote, "fetch", str(self.work), "main:main")
+        app = author.materialize(self.work)
+        (app.repo / "later").write_text("last\n")
+        git(app.repo, "add", "later")
+        author.publish(self.work, app.root, "Add last patch")
+        self.assertEqual(first.read_bytes(), original)
+        self.assertNotIn(b"early", last.read_bytes())
+        self.assertIn(b"later", last.read_bytes())
+        last.write_bytes(b"Subject: existing patch\n\n" + last.read_bytes())
+        app = author.materialize(self.work)
+        self.assertEqual(author.capture(self.work, app.root), (last, last.read_bytes()))
+        (app.repo / "later").write_text("changed\n")
+        _, data = author.capture(self.work, app.root)
+        self.assertIn(b"+changed", data)
+        self.assertNotIn(b"early", data)
+
+    def test_pin_only_published_parent_with_local_patch_edits(self):
+        with self.assertRaisesRegex(ValueError, "no parent"):
+            release.pin(self.root)
+        local = self.work / "patches/local.patch"
+        local.write_text("pending")
+        managed = self.personal / "workflow.ts"
+        managed.write_text("updated")
+        revision = commit(self.personal)
+        before = layers.lock(self.work)
+        assets = [
+            dict(name=name, state="uploaded", size=1)
+            for name in ("frontend.json", "frontend.tar.gz")
+        ]
+        row = dict(
+            tag_name="frontend-v1.2.3-" + revision, draft=False, assets=assets[:1]
+        )
+        with (
+            chdir(self.work),
+            patch.object(release.ci, "latest_stable", return_value="1.2.3"),
+            patch.object(release.ci, "pages", return_value=[row]),
+        ):
+            with self.assertRaisesRegex(ValueError, "complete published"):
+                release.pin(self.work)
+            self.assertEqual(layers.lock(self.work), before)
+            row["assets"] = assets
+            tool = self.work / "workflow.ts"
+            tool.write_text("local change")
+            with self.assertRaisesRegex(ValueError, "conflicts"):
+                release.pin(self.work)
+            self.assertEqual(layers.lock(self.work), before)
+            git(self.work, "restore", "workflow.ts")
+            release.pin(self.work)
+            self.assertEqual(release.ci.validated_target(), "1.2.3")
+            self.assertEqual(layers.lock(self.work)[0]["revision"], revision)
+            self.assertEqual(tool.read_text(), "updated")
+            self.assertEqual(local.read_text(), "pending")
+            with self.assertRaisesRegex(ValueError, "validation edits"):
+                release.pin(self.work)
 
     def test_dev_empty_layer_advances_only_when_clean(self):
         (self.work / "frontend.yaml").write_text(

@@ -8,7 +8,7 @@ python3 starter.py "$FORK" subscribe "$PROFILE" OWNER/REPO --private
 python3 starter.py "$FORK" releases OWNER/REPO --private
 ```
 
-Configuration records the path to `gh`. The CLI uses its saved login for release metadata and assets. Token environment overrides are ignored. Preparation needs access to the login, including an unlocked keyring if used. A prepared build can activate offline. Checksums cannot protect against a malicious publisher.
+Configuration records the path to `gh`. The CLI uses its saved login for release metadata and assets. The desktop workflow ignores token environment overrides. The explicit `./t3-frontend install --wait` command accepts `GH_TOKEN` for that installation only. Preparation needs access to the login, including an unlocked keyring if used. A prepared build can activate offline. Checksums cannot protect against a malicious publisher.
 
 Run `releases OWNER/REPO` without the flag to resume anonymous downloads, or `releases off` on a source installation to resume local builds.
 
@@ -17,7 +17,7 @@ the helper clone installed and run these commands while T3 is running.
 
 ```sh
 export PROFILE="$HOME/.t3"
-export FORK="$HOME/.local/share/t3-work-frontend"
+export FORK="$HOME/.local/share/example-frontend"
 python3 starter.py "$FORK" subscribe "$PROFILE" OWNER/REPO --private
 python3 starter.py "$FORK" workflow "$PROFILE/workflows"
 python3 starter.py "$FORK" publish

@@ -124,6 +124,7 @@ def validate(root, target):
 class Installation:
     def __init__(self, root):
         self.lock_fds = ()
+        self.expected_key = None
         self.root = root
         self.repo = root / "source"
         self.live = root / "live"
@@ -887,6 +888,11 @@ def main(root, action, *args):
                     progress("failed", step=phase, reason=failure_reason(error))
                     raise
         elif action in ("publish", "rollback"):
+            if action == "publish" and os.getenv("FRONTEND_INSTALL_KEY"):
+                require(
+                    install.config.get("distribution"), "Select a release subscription"
+                )
+                install.expected_key = os.environ["FRONTEND_INSTALL_KEY"]
             install.publish_with_hook(action)
         elif action == "link":
             require(install.live.is_dir(), "Publish a frontend first")
