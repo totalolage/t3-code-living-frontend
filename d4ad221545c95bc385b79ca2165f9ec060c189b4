@@ -1,0 +1,31 @@
+README.md
+  s_36bd6cade62353::t_df5877953e4882 76
+starter.py
+  s_6f258feafbc5c7::t_3bde6046ffc29f 423,426,437-454
+test_starter.py
+  s_36bd6cade62353::t_74b99ce65a4929 423-444
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d4ad221545c95bc385b79ca2165f9ec060c189b4",
+  "prompts": {},
+  "sessions": {
+    "s_36bd6cade62353": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "069b4279-ddd0-42cb-81d3-a7dd96cc5871",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <41711263+totalolage@users.noreply.github.com>"
+    },
+    "s_6f258feafbc5c7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bcb9-a1bd-7d90-9895-3ce33d4598d6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <41711263+totalolage@users.noreply.github.com>"
+    }
+  }
+}
