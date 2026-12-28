@@ -226,12 +226,15 @@ def main():
     sub.add_parser("publish").add_argument(
         "-m", "--message", default="Update frontend customizations"
     )
-    for action in ("replay", "test"):
+    for action in ("replay", "test", "pin"):
         command = sub.add_parser(action)
-        command.add_argument("--version")
+        command.add_argument(
+            "--parent", action="append", default=[], metavar="OWNER/REPO=PATH"
+        )
+        if action != "pin":
+            command.add_argument("--version")
         if action == "test":
             command.add_argument("--browser", nargs="+", action="extend", default=[])
-    sub.add_parser("pin")
     sub.add_parser("install").add_argument(
         "--wait", type=Path, required=True, metavar="STATE_DIR"
     )
@@ -257,12 +260,14 @@ def main():
         import release
 
         try:
-            if args.action == "pin":
-                release.pin(project)
-            elif args.action == "install":
+            if args.action == "install":
                 release.install(project, args.wait.expanduser().resolve())
+                return
+            parents = layers.local_parents(args.parent)
+            if args.action == "pin":
+                release.pin(project, parents)
             else:
-                run, tree, result = release.replay(project, args.version)
+                run, tree, result = release.replay(project, args.version, parents)
                 if args.action == "test":
                     release.test(project, run, tree, result, args.browser)
         except Refusal as error:

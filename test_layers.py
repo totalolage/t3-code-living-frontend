@@ -1,10 +1,11 @@
+import io
 import os
 import shutil
 import toolkit
 import subprocess
 import tempfile
 import unittest
-from contextlib import chdir
+from contextlib import chdir, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -21,6 +22,13 @@ def commit(repo):
     return git(repo, "rev-parse", "HEAD")
 
 
+def git_config(home):
+    """Fixtures are copied and removed at once, which background maintenance would race."""
+    file = home / "gitconfig"
+    file.write_text("[maintenance]\n\tauto = false\n")
+    return str(file)
+
+
 class Layers(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -28,7 +36,7 @@ class Layers(unittest.TestCase):
             patch.dict(
                 os.environ,
                 HOME=str(self.home),
-                GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_CONFIG_GLOBAL=git_config(self.home),
                 GIT_AUTHOR_NAME="Fixture",
                 GIT_AUTHOR_EMAIL="f@example.invalid",
                 GIT_COMMITTER_NAME="Test",
@@ -62,7 +70,11 @@ class Layers(unittest.TestCase):
         )
         commit(self.root)
 
-        def local(repo, ref, dest):
+        self.fetch = layers.fetch
+
+        def local(repo, ref, dest, *, parents=None):
+            if parents and repo.lower() in parents:
+                return self.fetch(repo, ref, dest, parents=parents)
             source = {"fixture/root": self.root, "fixture/personal": self.personal}[
                 repo
             ]
@@ -178,6 +190,77 @@ class Layers(unittest.TestCase):
             self.assertEqual(local.read_text(), "pending")
             with self.assertRaisesRegex(ValueError, "validation edits"):
                 release.pin(self.work)
+
+    def test_local_pin_and_replay_through_grandparent(self):
+        parents = layers.local_parents(
+            [f"fixture/root={self.root}", f"Fixture/Personal={self.personal}"]
+        )
+        git(self.root, "switch", "-c", "local")
+        (self.root / "workflow.ts").write_text("new toolkit")
+        root = commit(self.root)
+        with (
+            patch.object(release.ci, "latest_stable", return_value=st.FIRST),
+            patch.object(release.ci, "pages", side_effect=AssertionError),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            with chdir(self.personal):
+                release.pin(self.personal, {"fixture/root": self.root})
+                direct = commit(self.personal)
+            with chdir(self.work):
+                release.pin(self.work, parents)
+                commit(self.work)
+        self.assertIn("not published yet", out.getvalue())
+        self.assertEqual((self.work / "workflow.ts").read_text(), "new toolkit")
+        self.assertEqual(
+            [p["revision"] for p in layers.lock(self.work)], [direct, root]
+        )
+        self.addition(self.personal / "patches/local.patch", "personal", "later")
+        commit(self.personal)
+        with (
+            chdir(self.work),
+            patch.object(
+                st.Installation,
+                "record_series",
+                side_effect=lambda job, tree: dict(tree=tree),
+            ),
+        ):
+            _, tree, _ = release.replay(self.work, None, parents)
+            self.assertEqual((tree / "personal").read_text(), "one\n")
+
+    def test_local_grandparent_still_requires_published_direct_parent(self):
+        with (
+            chdir(self.work),
+            patch.object(release.ci, "latest_stable", return_value=st.FIRST),
+            patch.object(release.ci, "pages", return_value=[]) as pages,
+            self.assertRaisesRegex(st.Refusal, "complete published"),
+        ):
+            release.pin(self.work, {"fixture/root": self.root})
+        pages.assert_called_once_with("repos/fixture/personal/releases?per_page=100")
+
+    def test_local_parent_refusals(self):
+        parents = {"fixture/personal": self.personal, "fixture/root": self.root}
+
+        def resolve(**options):
+            with layers.chain(self.work, parents=parents | options):
+                self.fail("Unexpectedly resolved parent chain")
+
+        with self.assertRaisesRegex(st.Refusal, "Duplicate"):
+            layers.local_parents(["fixture/root=one", "Fixture/Root=two"])
+        with self.assertRaisesRegex(st.Refusal, "Expected --parent"):
+            layers.local_parents(["fixture/root"])
+        with self.assertRaisesRegex(st.Refusal, "not in the chain"):
+            resolve(**{"fixture/other": self.root})
+        with self.assertRaisesRegex(st.Refusal, "Cannot fetch"):
+            resolve(**{"fixture/root": self.stock})
+        dirty = self.root / "untracked"
+        dirty.touch()
+        with self.assertRaisesRegex(st.Refusal, "Dirty"):
+            resolve()
+        dirty.unlink()
+        pins = layers.lock(self.work)
+        st.save(self.work / "frontend.lock", pins[:1])
+        with self.assertRaisesRegex(st.Refusal, "Transitive lock mismatch"):
+            resolve()
 
     def test_dev_empty_layer_advances_only_when_clean(self):
         (self.work / "frontend.yaml").write_text(

@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from starter import read, require, save
+from starter import Refusal, read, require, save
 
 
 def slug(name):
@@ -68,7 +68,18 @@ def lock(root):
     return entries
 
 
-def fetch(repo, ref, dest):
+def local_parents(options):
+    parents = {}
+    for option in options:
+        name, _, path = option.partition("=")
+        name = slug(name).lower()
+        require(path, "Expected --parent OWNER/REPO=PATH")
+        require(name not in parents, f"Duplicate local parent: {name}")
+        parents[name] = Path(path).expanduser().resolve()
+    return parents
+
+
+def fetch(repo, ref, dest, *, parents=None):
     # No parent code runs during discovery. The release builder later executes the trusted UI.
     env = dict(
         os.environ,
@@ -84,14 +95,25 @@ def fetch(repo, ref, dest):
 
     dest.mkdir()
     git("init", "-q")
-    git(
-        "fetch",
-        "-q",
-        "--depth=1",
-        "--no-tags",
-        f"https://github.com/{slug(repo)}.git",
-        ref,
-    )
+    # Background maintenance would race the removal of this temporary checkout.
+    git("config", "maintenance.auto", "false")
+    source = f"https://github.com/{slug(repo)}.git"
+    local = (parents or {}).get(repo.lower())
+    if local:
+        require((local / ".git").exists(), f"Expected a local checkout for {repo}")
+        env["GIT_NO_LAZY_FETCH"] = "1"
+        require(
+            not git("-C", local, "status", "--porcelain", "--untracked-files=all"),
+            f"Dirty local parent: {repo}",
+        )
+        source = str(local)
+    try:
+        target = "HEAD" if local and ref == "refs/heads/main" else ref
+        git("fetch", "-q", "--depth=1", "--no-tags", source, target)
+    except subprocess.CalledProcessError:
+        if local:
+            raise Refusal(f"Cannot fetch {target} from local parent {repo}") from None
+        raise
     revision = git("rev-parse", "FETCH_HEAD^{commit}")
     require(ref == "refs/heads/main" or revision == ref, "Wrong parent revision")
     git("checkout", "-q", "--detach", revision)
@@ -99,7 +121,7 @@ def fetch(repo, ref, dest):
 
 
 @contextlib.contextmanager
-def chain(project, *, latest=False):
+def chain(project, *, latest=False, parents=None):
     """The direct parent's lock determines all transitive revisions."""
     with tempfile.TemporaryDirectory() as tmp:
         nodes = [project]
@@ -107,7 +129,7 @@ def chain(project, *, latest=False):
         pins = [] if latest else lock(project)
         if latest and parent:
             dest = Path(tmp) / "0"
-            rev = fetch(parent, "refs/heads/main", dest)
+            rev = fetch(parent, "refs/heads/main", dest, parents=parents)
             pins = [dict(repo=parent, revision=rev), *lock(dest)]
         require(len(pins) <= 16, "Too many layers")
         seen = set()
@@ -119,11 +141,13 @@ def chain(project, *, latest=False):
             seen.add(parent.lower())
             dest = Path(tmp) / str(idx)
             if not (latest and idx == 0):
-                fetch(parent, pin["revision"], dest)
+                fetch(parent, pin["revision"], dest, parents=parents)
             require(lock(dest) == pins[idx + 1 :], "Transitive lock mismatch")
             nodes.append(dest)
             parent = manifest(dest)["extends"]
         require(parent is None, "Missing parent pin")
+        for name in parents or ():
+            require(name in seen, f"Local parent is not in the chain: {name}")
         yield pins, list(reversed(nodes))
 
 
@@ -148,7 +172,10 @@ def fingerprint(project):
 
 def assemble(install, project, base):
     """Build the full series in a throwaway index. Only check out a complete series."""
-    with chain(project) as (pins, nodes), tempfile.TemporaryDirectory() as tmp:
+    with (
+        chain(project, parents=install.local_parents) as (pins, nodes),
+        tempfile.TemporaryDirectory() as tmp,
+    ):
 
         def git(*args):
             return install.command(

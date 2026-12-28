@@ -46,17 +46,20 @@ def committed(project):
     return git(project, "rev-parse", "HEAD")
 
 
-def replay(project, version):
+def replay(project, version, parents=None):
     commit = committed(project)
     target = (
-        ci.stable_version(version)
-        if version is not None
-        else (ci.validated_target() or ci.pr_target())
+        ci.stable_version(version) if version is not None else ci.validated_target()
     )
+    if not target:
+        parent = layers.manifest(project)["extends"]
+        local = parent and parent.lower() in (parents or {})
+        target = ci.latest_stable() if local else ci.pr_target()
     parent = workspace(project).parent
     parent.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="replay-", dir=parent))
     app = installation(run)
+    app.local_parents = parents
     with contextlib.redirect_stdout(sys.stderr):
         job = ci.candidate(app, target, out=run)
     tree = Path(job["tree"])
@@ -65,6 +68,30 @@ def replay(project, version):
     print(f"v{target} tree {tree_hash}", file=sys.stderr)
     print(tree, flush=True)
     return run, tree, result
+
+
+def failures(path, web):
+    tests, files = [], []
+    try:
+        results = read(path)["testResults"]
+        if not isinstance(results, list):
+            raise ValueError
+        for row in results:
+            file = os.path.relpath(web / row["name"], web)
+            assertions = row["assertionResults"]
+            if not isinstance(assertions, list):
+                raise ValueError
+            failed = [t["fullName"] for t in assertions if t["status"] == "failed"]
+            if not all(isinstance(name, str) for name in failed):
+                raise ValueError
+            tests.extend(dict(file=file, name=name) for name in failed)
+            if row["status"] == "failed" and not failed:
+                files.append(file)
+    except FileNotFoundError:
+        return dict(error="Missing Vitest report")
+    except (OSError, ValueError, KeyError, TypeError):
+        return dict(error="Unreadable Vitest report")
+    return dict(tests=tests, files=files)
 
 
 def test(project, run, tree, result, browser):
@@ -95,10 +122,23 @@ def test(project, run, tree, result, browser):
         return code
 
     require(suite("dependencies", tree, ["vp", "i"]) == 0, "Dependency install failed")
+
+    def vitest(name):
+        return [
+            "vp",
+            "test",
+            "run",
+            "--project",
+            name,
+            "--reporter=default",
+            "--reporter=json",
+            f"--outputFile.json={run / name}.json",
+        ]
+
     suites = {
         "check": (tree, ["vp", "run", "check"], {}),
         "build": (web, ["vp", "build"], dict(APP_VERSION=result["version"])),
-        "unit": (web, ["vp", "test", "run", "--project", "unit"], {}),
+        "unit": (web, vitest("unit"), {}),
         "python": (project, [sys.executable, "-m", "unittest"], {}),
         "node": (
             project,
@@ -109,15 +149,7 @@ def test(project, run, tree, result, browser):
     if browser:
         suites["browser"] = (
             web,
-            [
-                "vp",
-                "test",
-                "run",
-                "--project",
-                "browser",
-                "--browser.connectTimeout=300000",
-                *browser,
-            ],
+            [*vitest("browser"), "--browser.connectTimeout=300000", *browser],
             {},
         )
     else:
@@ -129,12 +161,17 @@ def test(project, run, tree, result, browser):
         }
         codes = {name: job.result() for name, job in jobs.items()}
     path = run / "result.json"
-    save(path, result | dict(suites=codes, browser=browser))
+    failed = {
+        name: failures(run / (name + ".json"), web)
+        for name in ("unit", "browser")
+        if codes.get(name)
+    }
+    save(path, result | dict(suites=codes, browser=browser, failures=failed))
     print("Results:", path)
     require(not any(codes.values()), "One or more suites failed")
 
 
-def pin(project):
+def pin(project, parents=None):
     parent = layers.manifest(project)["extends"]
     require(parent, "This layer has no parent")
     lock = layers.safe(project, "frontend.lock")
@@ -145,15 +182,17 @@ def pin(project):
     )
     previous = layers.lock(project)
     require(previous and previous[0]["repo"] == parent, "Unexpected parent change")
-    with layers.chain(project, latest=True) as (proposed, _):
+    with layers.chain(project, latest=True, parents=parents) as (proposed, _):
         revision = proposed[0]["revision"]
         target = ci.latest_stable()
-        releases = ci.pages(f"repos/{parent}/releases?per_page=100")
-        require(
-            target in ci.release_targets(revision, releases),
-            f"Waiting for a complete published parent release for v{target} at {revision}",
-        )
-        edits = toolkit.changes(project, previous[0], proposed[0])
+        local = parent.lower() in (parents or {})
+        if not local:
+            releases = ci.pages(f"repos/{parent}/releases?per_page=100")
+            require(
+                target in ci.release_targets(revision, releases),
+                f"Waiting for a complete published parent release for v{target} at {revision}",
+            )
+        edits = toolkit.changes(project, previous[0], proposed[0], parents=parents)
         if edits:
             require(
                 not git(project, "status", "--porcelain", "--", *edits),
@@ -164,6 +203,8 @@ def pin(project):
             save(lock, proposed)
         if ci.validated_target() != target:
             save(validation, dict(target=target, sha256=ci.checksum(lock)))
+    if local:
+        print("Local parent pin is not published yet.")
     print(
         f"Pinned {parent} at {revision} for v{target}. Review the changes with git diff."
     )
@@ -241,30 +282,61 @@ def install(project, state, health_timeout=120):
     wait_for_release(repo, commit, version)
     require(committed(project) == commit, "HEAD changed while waiting")
     key = release_key(repo, version, commit)
+
+    def stop(code, message):
+        print(message, file=sys.stderr)
+        raise SystemExit(code)
+
+    def active():
+        try:
+            marker = read(state / "live/frontend.json")
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            stop(4, "Cannot read the active release")
+        generation = marker.get("generation") if isinstance(marker, dict) else None
+        if not isinstance(generation, str) or not re.fullmatch(
+            "[0-9a-f]{32}", generation
+        ):
+            stop(4, "Invalid active release")
+        return marker
+
+    before = active()
     # Starter diagnostics can contain the desktop hook. Never forward either stream.
-    result = subprocess.run(
-        [sys.executable, project / "starter.py", state, "publish"],
-        env=dict(os.environ, FRONTEND_INSTALL_KEY=key),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=600,
-    )
-    require(
-        result.returncode == 0,
-        "Publish failed. Check the subscription and any prepared release.",
-    )
-    marker = read(state / "live/frontend.json")
+    try:
+        result = subprocess.run(
+            [sys.executable, project / "starter.py", state, "publish"],
+            env=dict(os.environ, FRONTEND_INSTALL_KEY=key),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=600,
+        )
+    except subprocess.TimeoutExpired:
+        result = None
+    except OSError:
+        stop(1, "Cannot start publication")
+    marker = active()
+    if result is None:
+        stop(4, "Publish timed out. Check the active release.")
+    if marker == before:
+        stop(1, "Nothing published. The active release is unchanged.")
+    if (
+        result.returncode
+        or not marker
+        or marker.get("key") != key
+        or (before and before["generation"] == marker["generation"])
+    ):
+        stop(4, "Active release changed unexpectedly. Check the desktop.")
     generation = marker["generation"]
-    require(
-        marker["key"] == key and re.fullmatch("[0-9a-f]{32}", generation),
-        "Unexpected active release",
-    )
     print("Active generation:", generation, flush=True)
     deadline = time.monotonic() + health_timeout
-    while not (state / ("healthy-" + generation)).is_file():
-        require(
-            time.monotonic() < deadline, "Healthy marker did not appear before timeout"
-        )
+    while True:
+        healthy = (state / ("healthy-" + generation)).is_file()
+        if active() != marker:
+            stop(4, "Active generation changed")
+        if healthy:
+            print("Healthy marker confirmed")
+            return
+        if time.monotonic() >= deadline:
+            stop(3, "Published, but the healthy marker did not appear before timeout")
         time.sleep(1)
-    require(read(state / "live/frontend.json") == marker, "Active generation changed")
-    print("Healthy marker confirmed")

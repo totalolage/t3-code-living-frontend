@@ -3,13 +3,15 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import chdir, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+import author
 import ci_release as ci
 import release
 import starter as st
@@ -125,7 +127,19 @@ class Release(unittest.TestCase):
         stub.write_text("""import json, os, sys
 assert sys.argv[1] == "one argument"
 print(json.dumps([sys.argv[2:], os.getcwd(), os.getenv("APP_VERSION"), os.getenv("FRONTEND_TEST_SRC")]))
-sys.exit(4 if "unit" in sys.argv else 0)
+if "unit" in sys.argv:
+    assert "--reporter=default" in sys.argv and "--reporter=json" in sys.argv
+    path = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--outputFile.json="))
+    with open(path, "w") as report:
+        json.dump({"testResults": [
+            dict(name=os.path.abspath("src/menu.ts"), status="failed", assertionResults=[
+                dict(status="failed", fullName="menu opens"), dict(status="passed"),
+            ]),
+            dict(name="src/load.ts", status="failed", assertionResults=[]),
+        ]}, report)
+    sys.exit(4)
+if "browser" in sys.argv:
+    sys.exit(5)
 """)
         paths = ["one file.ts", "src/two"]
         prefix = shlex.join([sys.executable, str(stub), "one argument"])
@@ -136,6 +150,15 @@ sys.exit(4 if "unit" in sys.argv else 0)
             for key, value in self.result.items():
                 self.assertEqual(result[key], value)
             self.assertEqual(result["suites"]["unit"], 4)
+            self.assertEqual(result["suites"]["browser"], 5)
+            self.assertEqual(
+                result["failures"]["unit"],
+                dict(
+                    tests=[dict(file="src/menu.ts", name="menu opens")],
+                    files=["src/load.ts"],
+                ),
+            )
+            self.assertIn("Missing", result["failures"]["browser"]["error"])
             self.assertEqual(st.read(Path("browser.log"))[0][-2:], paths)
             self.assertEqual(st.read(Path("dependencies.log"))[0], ["vp", "i"])
             self.assertEqual(st.read(Path("build.log"))[2], self.version)
@@ -149,6 +172,14 @@ sys.exit(4 if "unit" in sys.argv else 0)
                 release.test(self.root, self.root, self.tree, self.result, [])
             self.assertIn("browser skipped", out.getvalue())
             self.assertNotIn("browser", st.read(Path("result.json"))["suites"])
+
+    def test_failed_suite_with_no_failed_tests_or_unreadable_report(self):
+        report = Path("unit.json")
+        st.save(report, dict(testResults=[]))
+        self.assertEqual(release.failures(report, self.tree), dict(tests=[], files=[]))
+        for data in ("{", "{}", '{"testResults":[null]}'):
+            report.write_text(data)
+            self.assertIn("Unreadable", release.failures(report, self.tree)["error"])
 
     def test_wait_for_success_and_complete_release(self):
         repo = "owner/project"
@@ -208,31 +239,55 @@ print("private output")
 print("private diagnostic", file=sys.stderr)
 assert os.environ["GH_TOKEN"] == "example"
 root = Path(sys.argv[1])
-gen = "d" * 32
-(root / "live/frontend.json").write_text(json.dumps(dict(generation=gen, key=os.environ["FRONTEND_INSTALL_KEY"])))
-if not (root / "skip").exists():
+mode = (root / "mode").read_text()
+if mode in ("unchanged", "failed"):
+    sys.exit(int(mode == "failed"))
+gen = ("d" if mode == "healthy" else "e") * 32
+marker = dict(generation=gen, key=os.environ["FRONTEND_INSTALL_KEY"])
+(root / "live/frontend.json").write_text(json.dumps(marker))
+if mode == "healthy":
     (root / ("healthy-" + gen)).touch()
+sys.exit(int(mode == "changed then failed"))
 """)
         with (
             patch.dict(os.environ, GH_TOKEN="example"),
             patch.object(release, "wait_for_release") as wait,
             patch.object(
-                release,
-                "git",
-                side_effect=[
-                    "git@github.com:owner/project.git",
-                    *["", "", self.commit] * 2,
-                ]
-                * 2,
+                release, "git", return_value="git@github.com:owner/project.git"
             ),
+            patch.object(release, "committed", return_value=self.commit),
+            patch.object(sys, "argv", ["tool", "install", "--wait", str(state)]),
             redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
         ):
-            release.install(self.root, state)
+            mode = state / "mode"
+            mode.write_text("healthy")
+            author.main()
             wait.assert_called_once_with("owner/project", self.commit, self.version)
             self.assertIn("d" * 32, out.getvalue())
             self.assertIn("Healthy marker confirmed", out.getvalue())
-            self.assertNotIn("private", out.getvalue())
-            (state / "skip").touch()
-            (state / ("healthy-" + "d" * 32)).unlink()
-            with self.assertRaisesRegex(ValueError, "did not appear"):
+            for action, code in (
+                ("unchanged", 1),
+                ("failed", 1),
+                ("changed then failed", 4),
+            ):
+                mode.write_text(action)
+                with self.assertRaises(SystemExit) as stopped:
+                    author.main()
+                self.assertEqual(stopped.exception.code, code)
+            (state / "live/frontend.json").unlink()
+            mode.write_text("unconfirmed")
+            with self.assertRaises(SystemExit) as stopped:
                 release.install(self.root, state, health_timeout=0)
+            self.assertEqual(stopped.exception.code, 3)
+            with (
+                patch.object(
+                    subprocess,
+                    "run",
+                    side_effect=subprocess.TimeoutExpired("publish", 600),
+                ),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                author.main()
+            self.assertEqual(stopped.exception.code, 4)
+            self.assertNotIn("private", out.getvalue() + err.getvalue())

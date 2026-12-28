@@ -30,13 +30,13 @@ def files(root):
     return result
 
 
-def changes(root, previous, proposed):
+def changes(root, previous, proposed, *, parents=None):
     """Refuse to replace a local divergence, even when removing a managed file."""
     with tempfile.TemporaryDirectory() as tmp:
         snapshots = []
         for i, pin in enumerate((previous, proposed)):
             checkout = Path(tmp) / str(i)
-            layers.fetch(pin["repo"], pin["revision"], checkout)
+            layers.fetch(pin["repo"], pin["revision"], checkout, parents=parents)
             snapshots.append(files(checkout))
         old, new = snapshots
     edits = {}

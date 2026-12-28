@@ -1525,3 +1525,6 @@ export async function prepare(expected?: string) {
     modal.dialog.remove();
   }
 }
+
+// For features that a layer adds.
+export { network, readIdentity, verifiedOrigin };

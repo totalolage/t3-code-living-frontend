@@ -290,7 +290,8 @@ class ParentUpdates(unittest.TestCase):
 
 class LockCandidate(unittest.TestCase):
     def test_public_parent_pin_with_real_resolver(self):
-        def fetch(repo, ref, dest):
+        def fetch(repo, ref, dest, *, parents=None):
+            self.assertIsNone(parents)
             self.assertEqual((repo, ref), ("public/parent", "refs/heads/main"))
             dest.mkdir()
             (dest / "frontend.yaml").write_text("extends: null\npatches: []\n")
