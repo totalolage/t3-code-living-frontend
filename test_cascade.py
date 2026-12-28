@@ -115,7 +115,8 @@ class Cascade(unittest.TestCase):
         toolkit.apply(self.root, old)
         Path("work.patch").write_bytes(b"private")
 
-        def fetch(repo, ref, dest):
+        def fetch(repo, ref, dest, *, parents=None):
+            self.assertIsNone(parents)
             dest.mkdir()
             toolkit.apply(dest, old if ref == "old" else new)
 

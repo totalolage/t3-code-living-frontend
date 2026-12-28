@@ -102,6 +102,25 @@ release in.
    Look for its healthy marker within two minutes. GitHub CLI uses its active
    account or `GH_TOKEN` for this command.
 
+For a local rehearsal, repeat `--parent OWNER/REPO=PATH` for any ancestors.
+Each path must be a clean checkout. Other parents still come from GitHub.
+
+- `pin` takes a local direct parent's HEAD and managed files without waiting
+  for publication. Keep the pin local until that commit is released.
+- `replay` and `test` read the exact locked commits from those checkouts.
+  A missing commit stops the command.
+- For each failed unit or browser suite, `result.json` lists failed tests
+  and files under `failures`, or an `error` if the Vitest report is unavailable.
+
+`install --wait STATE_DIR` compares `live/frontend.json` before and after publication.
+
+| Exit | Result |
+| --- | --- |
+| 0 | The new generation is active and confirmed healthy. |
+| 1 | Nothing published. The command stopped before publication or the live version is unchanged. |
+| 3 | Published, but the healthy marker did not appear in time. |
+| 4 | Outcome unknown. Check the desktop after a timeout, unexpected change or unreadable marker. |
+
 Always capture from the older editable base. Regenerating a patch against a
 newer T3 produces a large, noisy diff. Replay uses a three-way merge. Lines
 next to upstream changes can conflict on every update. Choose stable neighbours

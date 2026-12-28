@@ -125,6 +125,7 @@ class Installation:
     def __init__(self, root):
         self.lock_fds = ()
         self.expected_key = None
+        self.local_parents = None
         self.root = root
         self.repo = root / "source"
         self.live = root / "live"
