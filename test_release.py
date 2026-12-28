@@ -34,7 +34,7 @@ class Release(unittest.TestCase):
             "totalolage/t3-code-living-frontend",
             "owner/example-ui",
             "owner/parent-ui",
-            "owner/work-ui",
+            "owner/my-ui",
         }
         for name, data in toolkit.files(st.HERE).items():
             text = data.decode().replace(r"\/", "/")

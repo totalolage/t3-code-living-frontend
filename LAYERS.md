@@ -6,24 +6,24 @@ Start with Living Front-end for a blank customization or inherit changes from
 a trusted public parent.
 Private child repositories are supported. Parent discovery uses anonymous HTTPS.
 
-## Start a work implementation
+## Start a child layer
 
 From a clone of the frontend you want to extend, with Git identity configured,
 Python 3.11+, Git and an authenticated GitHub CLI, run the following. Substitute
 your own owner and repository. Use a new directory outside the clone.
 
 ```sh
-./t3-frontend init ../work-ui --extends OWNER/parent-ui
-cd ../work-ui
-gh repo create OWNER/work-ui --private --source=. --remote=origin --push
+./t3-frontend init ../my-ui --extends OWNER/parent-ui
+cd ../my-ui
+gh repo create OWNER/my-ui --private --source=. --remote=origin --push
 gh variable set FRONTEND_RELEASES --body true
 gh workflow run frontend-release.yml --ref main -f version=0.1.16
 ```
 
 Enable Issues and Actions and allow Actions to update main. Dispatch the version
 you actually run. The first push may precede the variable. Use [private
-subscriptions](PRIVATE.md) on the work desktop after publication. Keep the
-work clone and its source checkout on the work machine.
+subscriptions](PRIVATE.md) on the desktop after publication. Keep a
+private clone and its source checkout on a machine allowed to hold them.
 
 ## Edit locally
 
