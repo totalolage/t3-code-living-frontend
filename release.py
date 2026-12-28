@@ -33,6 +33,12 @@ def committed(project):
         ),
         "Commit packaging edits first",
     )
+    # Replay reads these from disk, and Git status hides ignored files.
+    inputs = [layers.safe(project, name) for name in layers.manifest(project)["patches"]]
+    require(
+        not git(project, "ls-files", "--others", "--", "frontend/*.ts", *inputs),
+        "Commit or remove untracked and ignored replay inputs first",
+    )
     return git(project, "rev-parse", "HEAD")
 
 
@@ -202,6 +208,17 @@ def wait_for_release(repo, commit, version, timeout=3600):
         time.sleep(max(0, min(15, deadline - time.monotonic())))
 
 
+def matches_origin(remote, repo):
+    """Accept HTTPS and any SSH host, since an SSH alias can stand for GitHub."""
+    return re.fullmatch(
+        r"(?:https://github\.com/|ssh://(?:[^@/]+@)?[^/]+/|(?:[^@/:]+@)?[^@/:]+:)"
+        + re.escape(repo)
+        + r"(?:\.git)?",
+        remote,
+        re.I,
+    )
+
+
 def install(project, state, health_timeout=120):
     from distribution import release_key
 
@@ -210,13 +227,7 @@ def install(project, state, health_timeout=120):
     repo = layers.slug(config["distribution"])
     remote = git(project, "config", "--get", "remote.origin.url")
     require(
-        re.fullmatch(
-            r"(?:https://github\.com/|git@[^:]+:|ssh://git@[^/]+/)"
-            + re.escape(repo)
-            + r"(?:\.git)?",
-            remote,
-            re.I,
-        ),
+        matches_origin(remote, repo),
         "The desktop subscription must match origin",
     )
     commit = committed(project)

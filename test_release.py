@@ -52,7 +52,7 @@ class Release(unittest.TestCase):
             dict(target=self.version, sha256=ci.checksum(Path("frontend.lock"))),
         )
         with (
-            patch.object(release, "git", side_effect=["", self.commit, "b" * 40] * 2),
+            patch.object(release, "git", side_effect=["", "", self.commit, "b" * 40] * 2),
             patch.object(
                 ci, "candidate", return_value=dict(tree=self.tree)
             ) as candidate,
@@ -68,6 +68,38 @@ class Release(unittest.TestCase):
             self.assertNotEqual(first, second)
         for name in ("candidate", "output"):
             self.assertTrue((Path(name) / "keep").exists())
+
+    def test_replay_refuses_inputs_git_status_hides(self):
+        Path("frontend").mkdir()
+        Path("frontend.yaml").write_text("extends: null\npatches: []\n")
+        Path(".gitignore").write_text("local.ts\n")
+        release.git(self.root, "init", "-q")
+        release.git(self.root, "add", ".gitignore", "frontend.yaml")
+        release.git(
+            self.root,
+            *("-c", "user.name=T", "-c", "user.email=t@example.invalid"),
+            *("commit", "-qm", "Start"),
+        )
+        self.assertEqual(len(release.committed(self.root)), 40)
+        Path("frontend/local.ts").touch()
+        with self.assertRaisesRegex(ValueError, "ignored replay inputs"):
+            release.committed(self.root)
+
+    def test_origin_accepts_ssh_aliases_for_the_same_repository_only(self):
+        repo = "owner/example-ui"
+        for remote in (
+            "https://github.com/owner/example-ui.git",
+            "git@github.com:owner/example-ui.git",
+            "github-alias:owner/example-ui",
+            "ssh://git@github.com/owner/example-ui.git",
+        ):
+            self.assertTrue(release.matches_origin(remote, repo), remote)
+        for remote in (
+            "https://example.invalid/owner/example-ui.git",
+            "github-alias:owner/elsewhere.git",
+            "/tmp/owner/example-ui",
+        ):
+            self.assertFalse(release.matches_origin(remote, repo), remote)
 
     def test_suite_commands_logs_and_failures(self):
         stub = self.root / "run command.py"
@@ -139,6 +171,7 @@ sys.exit(4 if "unit" in sys.argv else 0)
                 release.wait_for_release(repo, self.commit, self.version, timeout=0)
 
     def test_install_checks_generation_and_suppresses_starter_output(self):
+        Path("frontend.yaml").write_text("extends: null\npatches: []\n")
         state = self.root / "state"
         (state / "live").mkdir(parents=True)
         (self.root / "userdata").mkdir()
@@ -169,10 +202,7 @@ if not (root / "skip").exists():
                 "git",
                 side_effect=[
                     "git@github.com:owner/project.git",
-                    "",
-                    self.commit,
-                    "",
-                    self.commit,
+                    *["", "", self.commit] * 2,
                 ]
                 * 2,
             ),

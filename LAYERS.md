@@ -78,9 +78,18 @@ release in.
    `frontend.validation.json` when it matches the lock, otherwise the latest
    eligible stable release. Each replay prints a fresh source path and keeps
    earlier runs for inspection.
-5. Push the reviewed commit to this layer's `main`. Wait for **Frontend
-   releases** and the published `frontend-vX-<commit>` with both assets.
-6. In a child taking this release, run `./t3-frontend pin`. It requires the
+5. Put the reviewed commit on this layer's `main`. Push it directly if the
+   branch allows that. If `main` takes pull requests only, push a branch, open
+   the pull request and merge it once its required check passes. A squash or
+   merge gives `main` a new commit, so run `git fetch` and confirm that
+   `git diff <reviewed> origin/main` is empty. If `main` had moved, test and
+   review the combined commit. Then wait for **Frontend releases** and the
+   published `frontend-vX-<commit>` with both assets, where `<commit>` is the
+   one on `main`.
+6. In a child taking this release, run `./t3-frontend pin`. If that child's
+   tools predate the command, take in the parent once with the snippet under
+   [inherited tooling](PARENTS.md#inherited-tooling-and-github-actions), or
+   let its **Frontend parent updates** job do it. `pin` requires the
    parent's main commit to have a complete release for the latest stable T3.
    Review the lock, managed files and validation record, including any new
    files. Local patch edits are preserved. Commit and repeat testing, review,
