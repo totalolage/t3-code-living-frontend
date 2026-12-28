@@ -71,6 +71,16 @@ def digest(root):
     return h.hexdigest()
 
 
+def install_owner():
+    """The caller's own name for the build it is about to install, or None."""
+    owner = os.getenv("FRONTEND_INSTALL_BY")
+    require(
+        not owner or re.fullmatch("[A-Za-z0-9-]{1,64}", owner),
+        "FRONTEND_INSTALL_BY takes 1 to 64 letters, digits or hyphens",
+    )
+    return owner or None
+
+
 def failure_reason(error):
     """Explain a failed step to the page without commands, output or file paths."""
     if isinstance(error, urllib.error.HTTPError):
@@ -125,6 +135,7 @@ class Installation:
     def __init__(self, root):
         self.lock_fds = ()
         self.expected_key = None
+        self.owner = None
         self.local_parents = None
         self.root = root
         self.repo = root / "source"
@@ -372,7 +383,11 @@ class Installation:
             os.utime(index, (stamp, stamp))
         save(
             self.root / (marker["generation"] + ".json"),
-            {**job, "published": digest(new)},
+            {
+                **job,
+                "published": digest(new),
+                **({"by": self.owner} if self.owner else {}),
+            },
         )
         guard()
         if self.live.exists():
@@ -806,6 +821,8 @@ class Installation:
                 stamp = max(time.time(), (self.live / "index.html").stat().st_mtime + 1)
                 os.utime(index, (stamp, stamp))
                 record = read(self.root / (gen + ".json"))
+                # Whoever installed the backup did not install this copy of it.
+                record.pop("by", None)
                 save(
                     self.root / (restored["generation"] + ".json"),
                     {**record, "published": digest(new), "rollback": True},
@@ -906,6 +923,8 @@ def main(root, action, *args):
                     progress("failed", step=phase, reason=failure_reason(error))
                     raise
         elif action in ("publish", "rollback"):
+            if action == "publish":
+                install.owner = install_owner()
             if action == "publish" and os.getenv("FRONTEND_INSTALL_KEY"):
                 require(
                     install.config.get("distribution"), "Select a release subscription"

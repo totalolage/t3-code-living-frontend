@@ -121,6 +121,13 @@ Each path must be a clean checkout. Other parents still come from GitHub.
 | 3 | Published, but the healthy marker did not appear in time. |
 | 4 | Outcome unknown. Check the desktop after a timeout, unexpected change or unreadable marker. |
 
+Automation that may roll back its own installation can set `FRONTEND_INSTALL_BY`
+to 1 to 64 letters, digits or hyphens. The value is kept as `by` in
+`STATE_DIR/GENERATION.json`, written before the build goes live. `GENERATION` is
+the one in `live/frontend.json`. Without the variable the field is absent. A
+rollback creates a new generation without it. An installer older than this
+option ignores the variable, so treat a missing `by` as somebody else's build.
+
 Always capture from the older editable base. Regenerating a patch against a
 newer T3 produces a large, noisy diff. Replay uses a three-way merge. Lines
 next to upstream changes can conflict on every update. Choose stable neighbours

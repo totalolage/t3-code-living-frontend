@@ -238,6 +238,7 @@ assert sys.argv[2:] == ["publish"]
 print("private output")
 print("private diagnostic", file=sys.stderr)
 assert os.environ["GH_TOKEN"] == "example"
+assert os.environ["FRONTEND_INSTALL_BY"] == "run-1"
 root = Path(sys.argv[1])
 mode = (root / "mode").read_text()
 if mode in ("unchanged", "failed"):
@@ -250,7 +251,7 @@ if mode == "healthy":
 sys.exit(int(mode == "changed then failed"))
 """)
         with (
-            patch.dict(os.environ, GH_TOKEN="example"),
+            patch.dict(os.environ, GH_TOKEN="example", FRONTEND_INSTALL_BY="run-1"),
             patch.object(release, "wait_for_release") as wait,
             patch.object(
                 release, "git", return_value="git@github.com:owner/project.git"
@@ -275,6 +276,13 @@ sys.exit(int(mode == "changed then failed"))
                 with self.assertRaises(SystemExit) as stopped:
                     author.main()
                 self.assertEqual(stopped.exception.code, code)
+            wait.reset_mock()
+            with (
+                patch.dict(os.environ, FRONTEND_INSTALL_BY="not valid"),
+                self.assertRaisesRegex(ValueError, "FRONTEND_INSTALL_BY"),
+            ):
+                release.install(self.root, state)
+            wait.assert_not_called()
             (state / "live/frontend.json").unlink()
             mode.write_text("unconfirmed")
             with self.assertRaises(SystemExit) as stopped:

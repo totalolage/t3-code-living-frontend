@@ -16,7 +16,7 @@ import ci_release as ci
 import layers
 import toolkit
 from author import git, installation, workspace
-from starter import read, require, save
+from starter import install_owner, read, require, save
 
 
 def committed(project):
@@ -267,6 +267,8 @@ def matches_origin(remote, repo):
 def install(project, state, health_timeout=120):
     from distribution import release_key
 
+    # The starter's own refusal is hidden below, and only comes after the wait.
+    install_owner()
     config = read(state / "config.json")
     require(config.get("distribution"), "Select a desktop release subscription")
     repo = layers.slug(config["distribution"])

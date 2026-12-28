@@ -329,6 +329,40 @@ chmod +x node_modules/.bin/vp
         self.assertEqual(old["key"], self.app.live_marker()["key"])
         self.assertNotEqual(old["generation"], self.app.live_marker()["generation"])
 
+    def record(self):
+        generation = self.app.live_marker()["generation"]
+        return st.read(self.root / (generation + ".json"))
+
+    def test_owner_is_recorded_only_for_the_installation_it_names(self):
+        owner = "run-0123"
+        self.assertNotIn("by", self.record())
+        with patch.dict(os.environ, FRONTEND_INSTALL_BY=owner):
+            st.main(self.root, "publish")
+        self.assertEqual(self.record()["by"], owner)
+        for path in self.app.live.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(owner.encode(), path.read_bytes())
+        self.steps(self.req("healthy", "1.0.0"), ["healthy"])
+        with patch.dict(os.environ, FRONTEND_INSTALL_BY=""):
+            st.main(self.root, "publish")
+        self.assertNotIn("by", self.record())
+        with patch.dict(os.environ, FRONTEND_INSTALL_BY="run-9"):
+            st.main(self.root, "rollback")
+        self.assertTrue(self.record()["rollback"])
+        self.assertNotIn("by", self.record())
+
+    def test_invalid_owner_publishes_nothing(self):
+        before = self.app.live_marker()
+        for owner in ("a" * 65, "a b", "a/b", "a\n", "é"):
+            with (
+                self.subTest(owner=owner),
+                patch.dict(os.environ, FRONTEND_INSTALL_BY=owner),
+                self.assertRaisesRegex(ValueError, "FRONTEND_INSTALL_BY") as caught,
+            ):
+                st.main(self.root, "publish")
+            self.assertNotIn(repr(owner), str(caught.exception))
+        self.assertEqual(self.app.live_marker(), before)
+
     def fake_t3(self, rows, code=0):
         path = self.root / "bin/t3"
         path.parent.mkdir(exist_ok=True)
