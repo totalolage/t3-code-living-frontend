@@ -1,0 +1,31 @@
+LAYERS.md
+  s_36bd6cade62353::t_ea031065fc0a01 81-92
+release.py
+  s_36bd6cade62353::t_3d1d029c25f71d 36-41,211-221,230
+test_release.py
+  s_89cc8aef360dde::t_956b1c0ae46fe8 55,72-103,174,205
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8a34453206c734021ef28e414d80a9a614f04782",
+  "prompts": {},
+  "sessions": {
+    "s_36bd6cade62353": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "069b4279-ddd0-42cb-81d3-a7dd96cc5871",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <41711263+totalolage@users.noreply.github.com>"
+    },
+    "s_89cc8aef360dde": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9f4b7f6d-824a-4b8b-ab61-ebf99efc8e6b",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <41711263+totalolage@users.noreply.github.com>"
+    }
+  }
+}
