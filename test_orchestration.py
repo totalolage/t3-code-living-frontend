@@ -15,7 +15,7 @@ import author
 import layers
 import toolkit
 from author import git
-from test_layers import commit
+from test_layers import commit, git_config
 
 HERE = Path(__file__).parent
 
@@ -42,7 +42,7 @@ class SharedJobs(unittest.TestCase):
             patch.dict(
                 os.environ,
                 HOME=str(tmp),
-                GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_CONFIG_GLOBAL=git_config(tmp),
                 GIT_AUTHOR_NAME="Fixture",
                 GIT_AUTHOR_EMAIL="fixture@example.invalid",
                 GIT_COMMITTER_NAME="Fixture",
@@ -164,7 +164,7 @@ else: raise AssertionError(args)
             patch.dict(
                 os.environ,
                 HOME=str(tmp),
-                GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_CONFIG_GLOBAL=git_config(tmp),
                 GIT_AUTHOR_NAME="Fixture",
                 GIT_AUTHOR_EMAIL="fixture@example.invalid",
                 GIT_COMMITTER_NAME="Fixture",

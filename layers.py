@@ -95,6 +95,8 @@ def fetch(repo, ref, dest, *, parents=None):
 
     dest.mkdir()
     git("init", "-q")
+    # Background maintenance would race the removal of this temporary checkout.
+    git("config", "maintenance.auto", "false")
     source = f"https://github.com/{slug(repo)}.git"
     local = (parents or {}).get(repo.lower())
     if local:

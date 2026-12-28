@@ -22,6 +22,13 @@ def commit(repo):
     return git(repo, "rev-parse", "HEAD")
 
 
+def git_config(home):
+    """Fixtures are copied and removed at once, which background maintenance would race."""
+    file = home / "gitconfig"
+    file.write_text("[maintenance]\n\tauto = false\n")
+    return str(file)
+
+
 class Layers(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -29,7 +36,7 @@ class Layers(unittest.TestCase):
             patch.dict(
                 os.environ,
                 HOME=str(self.home),
-                GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_CONFIG_GLOBAL=git_config(self.home),
                 GIT_AUTHOR_NAME="Fixture",
                 GIT_AUTHOR_EMAIL="f@example.invalid",
                 GIT_COMMITTER_NAME="Test",
