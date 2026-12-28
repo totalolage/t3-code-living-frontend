@@ -420,9 +420,10 @@ class Installation:
             timeout=30,
             check=True,
         )
+        rows = json.loads(result.stdout)
         paths = [
             row.get("path")
-            for row in json.loads(result.stdout)
+            for row in rows
             if row.get("workflow") == "frontend-v1" and row.get("name") == "update"
         ]
         require(
@@ -433,7 +434,24 @@ class Installation:
             ),
             "T3 lists no usable frontend-v1 update hook",
         )
-        return {"host": self.config["host"], "path": paths[0]}
+        hook = {"host": self.config["host"], "path": paths[0]}
+        # Hooks of other frontend-* workflows, for features a layer adds.
+        hooks = {}
+        for row in rows:
+            workflow, name, path = (
+                str(row.get(key)) for key in ("workflow", "name", "path")
+            )
+            if (
+                workflow.startswith("frontend-")
+                and workflow != "frontend-v1"
+                and re.fullmatch(
+                    rf"/api/hooks/wf-{re.escape(workflow)}\.{re.escape(name)}/[\w-]+",
+                    path,
+                    re.A,
+                )
+            ):
+                hooks[f"{workflow}/{name}"] = path
+        return hook | {"hooks": hooks} if hooks else hook
 
     def save_hook(self, hook):
         self.write_private(self.root / HOOK, json.dumps(hook))
