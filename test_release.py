@@ -72,7 +72,7 @@ class Release(unittest.TestCase):
     def test_replay_refuses_inputs_git_status_hides(self):
         Path("frontend").mkdir()
         Path("frontend.yaml").write_text("extends: null\npatches: []\n")
-        Path(".gitignore").write_text("local.ts\n")
+        Path(".gitignore").write_text("local*\nnode_modules/\n")
         release.git(self.root, "init", "-q")
         release.git(self.root, "add", ".gitignore", "frontend.yaml")
         release.git(
@@ -80,8 +80,27 @@ class Release(unittest.TestCase):
             *("-c", "user.name=T", "-c", "user.email=t@example.invalid"),
             *("commit", "-qm", "Start"),
         )
+        nested = Path("frontend/node_modules/example/index.d.ts")
+        nested.parent.mkdir(parents=True)
+        nested.touch()
         self.assertEqual(len(release.committed(self.root)), 40)
-        Path("frontend/local.ts").touch()
+        module = Path("frontend/local.ts")
+        module.touch()
+        with self.assertRaisesRegex(ValueError, "ignored replay inputs"):
+            release.committed(self.root)
+
+        def extend(patches):
+            Path("frontend.yaml").write_text(f"extends: owner/parent\n{patches}\n")
+            release.git(
+                self.root,
+                *("-c", "user.name=T", "-c", "user.email=t@example.invalid"),
+                *("commit", "-qam", "Extend"),
+            )
+
+        extend("patches: []")
+        self.assertEqual(len(release.committed(self.root)), 40)
+        Path("local.patch").touch()
+        extend("patches:\n  - local.patch")
         with self.assertRaisesRegex(ValueError, "ignored replay inputs"):
             release.committed(self.root)
 

@@ -34,9 +34,13 @@ def committed(project):
         "Commit packaging edits first",
     )
     # Replay reads these from disk, and Git status hides ignored files.
-    inputs = [layers.safe(project, name) for name in layers.manifest(project)["patches"]]
+    manifest = layers.manifest(project)
+    inputs = [layers.safe(project, name) for name in manifest["patches"]]
+    if not manifest["extends"]:
+        # Only the root's direct modules are replayed.
+        inputs += [":(glob)frontend/*.ts", "integration.patch"]
     require(
-        not git(project, "ls-files", "--others", "--", "frontend/*.ts", *inputs),
+        not inputs or not git(project, "ls-files", "--others", "--", *inputs),
         "Commit or remove untracked and ignored replay inputs first",
     )
     return git(project, "rev-parse", "HEAD")
