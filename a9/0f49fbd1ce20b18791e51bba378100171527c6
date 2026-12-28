@@ -1,0 +1,23 @@
+layers.py
+  s_6f6ec26ee519d0::t_f1940300ffa8f3 98-99
+test_layers.py
+  s_6f6ec26ee519d0::t_aeaeb554d7bba5 25-31,39
+test_orchestration.py
+  s_6f6ec26ee519d0::t_4fc31a2bd88f72 18,45,167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a90f49fbd1ce20b18791e51bba378100171527c6",
+  "prompts": {},
+  "sessions": {
+    "s_6f6ec26ee519d0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "732d569e-83f7-4b83-b518-a3318eb050f4",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <41711263+totalolage@users.noreply.github.com>"
+    }
+  }
+}
