@@ -1,0 +1,37 @@
+LAYERS.md
+  s_0a0a766792cc98::t_258fead3b9ccc1 105-123
+author.py
+  s_0a0a766792cc98::t_ac43cba241ec31 229,231-235,263,265-268,270
+layers.py
+  s_0a0a766792cc98::t_ec4bbebdb92739 12,71-82,98-114,122,130,142,147-148,173-176
+release.py
+  s_0a0a766792cc98::t_785f4e86f7bab5 49,52,54-57,62,73-96,125-137,141,152,164-169,174,185,188-195,206-207,285-304,306-329,333-341
+starter.py
+  s_0a0a766792cc98::t_6c9ecd07a139a5 128
+test_cascade.py
+  s_0a0a766792cc98::t_5b58d3ad43a0ca 118-119
+test_layers.py
+  s_0a0a766792cc98::t_9781ed64be94cc 1,8,66-70,187-257
+test_parent_ci.py
+  s_0a0a766792cc98::t_72bf75628cf912 293-294
+test_release.py
+  s_0a0a766792cc98::t_49d54521221d45 6,10,14,130-142,153-161,176-183,242-248,250,256,258-259,261,263-265,269-280,282-293
+toolkit.py
+  s_0a0a766792cc98::t_16481e32183696 33,39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5d8410975ffcf2c178f2398146002227e8cbe446",
+  "prompts": {},
+  "sessions": {
+    "s_0a0a766792cc98": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bcbd-ef41-74f1-934b-1b2c82db0a2c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <41711263+totalolage@users.noreply.github.com>"
+    }
+  }
+}
