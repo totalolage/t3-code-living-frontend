@@ -232,7 +232,7 @@ function renderer({
             code: "ready",
             step: null,
             mode: "distribution",
-            distribution: "owner/gd-ui",
+            distribution: "owner/example-ui",
             revision: "a".repeat(40),
             base: "b".repeat(40),
             digest: "d".repeat(64),
@@ -694,8 +694,8 @@ test("readiness lifecycle: no child release -> parent-only -> matching child rel
           code: "release_not_published",
           step: "release lookup",
           mode: "distribution",
-          distribution: "owner/gd-ui",
-          detail: "No published stable frontend build for 0.1.17 in owner/gd-ui yet.",
+          distribution: "owner/example-ui",
+          detail: "No published stable frontend build for 0.1.17 in owner/example-ui yet.",
         };
       }
       if (stage === "parent-only") {
@@ -706,8 +706,8 @@ test("readiness lifecycle: no child release -> parent-only -> matching child rel
           code: "manifest_repo_mismatch",
           step: "manifest repository",
           mode: "distribution",
-          distribution: "owner/gd-ui",
-          detail: "Incompatible manifest repository for owner/gd-ui",
+          distribution: "owner/example-ui",
+          detail: "Incompatible manifest repository for owner/example-ui",
         };
       }
       return {
@@ -717,7 +717,7 @@ test("readiness lifecycle: no child release -> parent-only -> matching child rel
         code: "ready",
         step: null,
         mode: "distribution",
-        distribution: "owner/gd-ui",
+        distribution: "owner/example-ui",
         revision: "e".repeat(40),
         base: "b".repeat(40),
         digest: "d".repeat(64),
@@ -733,7 +733,7 @@ test("readiness lifecycle: no child release -> parent-only -> matching child rel
   assert.equal(view.context.getReadiness().status, "pending");
   assert.equal(view.context.isInstallReady({ downloadedVersion: "0.1.17", status: "downloaded" }), false);
   // Attempting prepare while pending must never start a prepare workflow or open a dialog.
-  await assert.rejects(view.context.prepare("0.1.17"), /owner\/gd-ui/);
+  await assert.rejects(view.context.prepare("0.1.17"), /owner\/example-ui/);
   assert.equal(view.posts.filter(p => p.action === "prepare").length, 0);
   assert.equal(view.dialogs.length, 0);
   assert.equal(view.installedCalls.length, 0);
@@ -920,13 +920,13 @@ test("stale probe replies are rejected when target or active identity changes", 
 test("safe error sanitization never leaks hook paths, tokens, or local file paths", () => {
   const { context } = renderer();
   const leaked =
-    "POST http://127.0.0.1:8080/api/hooks/wf-frontend-v1.update/supersecret123 failed with ghp_abc1234567890 and Bearer mysecret at /Users/filip/.t3/secret";
+    "POST http://127.0.0.1:8080/api/hooks/wf-frontend-v1.update/supersecret123 failed with ghp_abc1234567890 and Bearer mysecret at /Users/someone/.t3/secret";
   const safe = context.safePreparationError(new Error(leaked));
   assert.doesNotMatch(safe, /supersecret123/);
   assert.doesNotMatch(safe, /\/api\/hooks\//);
   assert.doesNotMatch(safe, /ghp_/);
   assert.doesNotMatch(safe, /mysecret/);
-  assert.doesNotMatch(safe, /\/Users\/filip/);
+  assert.doesNotMatch(safe, /\/Users\/someone/);
 });
 
 test("stock desktop installs bypass custom frontend gating completely", async () => {
@@ -954,8 +954,8 @@ test("desktopUpdate.logic integration gates install offers and never invokes ins
       code: "release_not_published",
       step: "release lookup",
       mode: "distribution",
-      distribution: "owner/gd-ui",
-      detail: "No published stable frontend build for 0.1.17 in owner/gd-ui yet.",
+      distribution: "owner/example-ui",
+      detail: "No published stable frontend build for 0.1.17 in owner/example-ui yet.",
     }),
   });
   const logicCode = stripTypeScriptTypes(desktopLogicSrc)
@@ -984,11 +984,11 @@ test("desktopUpdate.logic integration gates install offers and never invokes ins
   };
   await view.context.checkAvailability("0.1.17", { force: true });
   assert.equal(view.context.resolveDesktopUpdateButtonAction(state), "none");
-  assert.match(view.context.getDesktopUpdateButtonTooltip(state), /owner\/gd-ui/);
+  assert.match(view.context.getDesktopUpdateButtonTooltip(state), /owner\/example-ui/);
   assert.doesNotMatch(view.context.getDesktopUpdateButtonTooltip(state), /restart and install/i);
   await assert.rejects(
     view.context.installDesktopUpdate(view.context.window.desktopBridge, "0.1.17"),
-    /owner\/gd-ui/,
+    /owner\/example-ui/,
   );
   assert.equal(view.installedCalls.length, 0);
 
@@ -1042,9 +1042,9 @@ test("waiting polls back off well below GitHub unauthenticated quota and honor r
             code: "rate_limited",
             step: "release lookup",
             mode: "distribution",
-            distribution: "owner/gd-ui",
+            distribution: "owner/example-ui",
             retryAfterMs: 1_500_000,
-            detail: "GitHub API rate limit reached while checking owner/gd-ui. Waiting before retrying.",
+            detail: "GitHub API rate limit reached while checking owner/example-ui. Waiting before retrying.",
           }
         : {
             ...req,
@@ -1053,8 +1053,8 @@ test("waiting polls back off well below GitHub unauthenticated quota and honor r
             code: "release_not_published",
             step: "release lookup",
             mode: "distribution",
-            distribution: "owner/gd-ui",
-            detail: "No published stable frontend build for 0.1.17 in owner/gd-ui yet.",
+            distribution: "owner/example-ui",
+            detail: "No published stable frontend build for 0.1.17 in owner/example-ui yet.",
           },
   });
 
@@ -1274,11 +1274,11 @@ test("ipd.ts.in formats RepositoryInfo using repo.full_name in worker.brief", ()
     },
   });
   const text = registered.worker.brief({
-    repo: { id: 1, full_name: "totalolage/t3-code-f8y-ui", owner: { id: 2 } },
+    repo: { id: 1, full_name: "owner/parent-ui", owner: { id: 2 } },
     issue: 8,
     branch: "issue-pool/issue-8",
   });
-  assert.match(text, /^\$full-send\n\nInvestigate totalolage\/t3-code-f8y-ui issue #8 on issue-pool\/issue-8\./);
+  assert.match(text, /^\$full-send\n\nInvestigate owner\/parent-ui issue #8 on issue-pool\/issue-8\./);
   assert.match(text, /gh pr merge --auto/);
   assert.match(text, /no --admin/);
   assert.doesNotMatch(text, /\[object Object\]/);

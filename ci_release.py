@@ -119,9 +119,15 @@ def parent_targets():
         st.require(not pins, "Unexpected root pins")
         return None
     st.require(pins and pins[0]["repo"] == parent, "Missing direct parent pin")
-    suffix = "-" + pins[0]["revision"]
+    return release_targets(
+        pins[0]["revision"], pages(f"repos/{parent}/releases?per_page=100")
+    )
+
+
+def release_targets(revision, rows):
+    suffix = "-" + revision
     versions = set()
-    for row in pages(f"repos/{parent}/releases?per_page=100"):
+    for row in rows:
         name = row.get("tag_name")
         if (
             row["draft"]
@@ -185,18 +191,20 @@ def published_tags():
     }
 
 
-def stage(name, conflicts=()):
-    st.save(OUT / "status.json", {"stage": name, "conflicts": list(conflicts)[:20]})
+def stage(name, conflicts=(), *, out=None):
+    st.save(
+        (out or OUT) / "status.json", {"stage": name, "conflicts": list(conflicts)[:20]}
+    )
 
 
-def candidate(install, target):
+def candidate(install, target, *, out=None):
     install.setup(Path.cwd())
     original = install.snapshot()
     base = install.resolve(target, reuse=True)
     job = dict(
         target=target, key=target, base=base, old=original["base"], tip=original["tip"]
     )
-    stage("replay")
+    stage("replay", out=out)
     if base == original["base"]:
         return job | install.record_series(job, install.repo)
     try:
@@ -205,7 +213,7 @@ def candidate(install, target):
         for tree in install.root.glob("work-*"):
             paths = install.git("diff", "--name-only", "--diff-filter=U", cwd=tree)
             if paths:
-                stage("replay", paths.splitlines())
+                stage("replay", paths.splitlines(), out=out)
         raise
 
 
