@@ -420,11 +420,13 @@ class Installation:
             timeout=30,
             check=True,
         )
-        rows = json.loads(result.stdout)
+        rows = [
+            tuple(row.get(key) for key in ("workflow", "name", "path"))
+            for row in json.loads(result.stdout)
+            if isinstance(row, dict)
+        ]
         paths = [
-            row.get("path")
-            for row in rows
-            if row.get("workflow") == "frontend-v1" and row.get("name") == "update"
+            path for *owner, path in rows if owner == ["frontend-v1", "update"]
         ]
         require(
             len(paths) == 1
@@ -437,17 +439,14 @@ class Installation:
         hook = {"host": self.config["host"], "path": paths[0]}
         # Hooks of other frontend-* workflows, for features a layer adds.
         hooks = {}
-        for row in rows:
-            workflow, name, path = (
-                str(row.get(key)) for key in ("workflow", "name", "path")
-            )
+        for workflow, name, path in rows:
             if (
-                workflow.startswith("frontend-")
+                all(isinstance(part, str) for part in (workflow, name, path))
                 and workflow != "frontend-v1"
+                and re.fullmatch(r"frontend-[\w-]+", workflow, re.A)
+                and re.fullmatch(r"[\w-]+", name, re.A)
                 and re.fullmatch(
-                    rf"/api/hooks/wf-{re.escape(workflow)}\.{re.escape(name)}/[\w-]+",
-                    path,
-                    re.A,
+                    rf"/api/hooks/wf-{workflow}\.{name}/[\w-]+", path, re.A
                 )
             ):
                 hooks[f"{workflow}/{name}"] = path

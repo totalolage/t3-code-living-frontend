@@ -431,6 +431,9 @@ chmod +x node_modules/.bin/vp
             {**extra, "name": "else"},
             {**extra, "name": "more", "path": "/api/hooks/wf-frontend-extra.more/a/b"},
             {**extra, "name": "none", "path": None},
+            {**extra, "name": "a/b", "path": "/api/hooks/wf-frontend-extra.a/b/one"},
+            {**extra, "name": None, "path": "/api/hooks/wf-frontend-extra.None/one"},
+            None,
         ]
         self.fake_t3([self.hook("good"), extra, *bad])
         self.assertEqual(
