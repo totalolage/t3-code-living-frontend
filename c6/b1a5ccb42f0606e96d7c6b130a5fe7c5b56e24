@@ -1,12 +1,14 @@
-AGENTS.md
-  s_36bd6cade62353::t_88c0a4fa689f10 1-19
+test_release.py
+  s_b4c8c81e6e6599::t_80370c6f42fdc8 37
 LAYERS.md
   s_36bd6cade62353::t_480587aaa12688 9,16-18,25-26
+AGENTS.md
+  s_36bd6cade62353::t_88c0a4fa689f10 1-19
 ---
 {
   "schema_version": "authorship/3.0.0",
   "git_ai_version": "1.7.8",
-  "base_commit_sha": "f6d59a1bc1f4f55edbb2daf5741b9fb31167181a",
+  "base_commit_sha": "c6b1a5ccb42f0606e96d7c6b130a5fe7c5b56e24",
   "prompts": {},
   "sessions": {
     "s_36bd6cade62353": {
@@ -14,6 +16,14 @@ LAYERS.md
         "tool": "claude",
         "id": "069b4279-ddd0-42cb-81d3-a7dd96cc5871",
         "model": "claude-opus-5-5"
+      },
+      "human_author": "Filip Kalný <41711263+totalolage@users.noreply.github.com>"
+    },
+    "s_b4c8c81e6e6599": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bc7e-135e-75b2-a293-4f0bd845b382",
+        "model": "gpt-6.3-astra"
       },
       "human_author": "Filip Kalný <41711263+totalolage@users.noreply.github.com>"
     }
