@@ -1,0 +1,41 @@
+LAYERS.md
+  s_b4c8c81e6e6599::t_48d1de5dd8fd0c 5-6,11,16,28,47-104,113,120-123
+PRIVATE.md
+  s_b4c8c81e6e6599::t_cf0482b25a1b60 11,20
+author.py
+  s_b4c8c81e6e6599::t_79e0025723b729 4,9,15,78,85-93,117,147,172-174,176-188,195,229-237,253-254,256-269
+ci_release.py
+  s_b4c8c81e6e6599::t_1504b5d24d2ed5 122-128,130,194-197,200,207,216
+distribution.py
+  s_b4c8c81e6e6599::t_d57b9b0cd84ea0 69,84-85,212,222,255,265,524-528,531,533,537,593-598
+frontend.test.mjs
+  s_b4c8c81e6e6599::t_b789de8af85b03 235,697-698,709-710,720,736,923,929,957-958,987,991,1045,1047,1056-1057,1277,1281
+release.py
+  s_b4c8c81e6e6599::t_66f6c5e86604af 1-255
+starter.py
+  s_b4c8c81e6e6599::t_951f7ed9012194 127,891-895
+test_distribution.py
+  s_b4c8c81e6e6599::t_d349af5b068320 92-100,181-182,239-252,316
+test_layers.py
+  s_b4c8c81e6e6599::t_f6b7a2ba4ef7a2 7,12,118-181
+test_release.py
+  s_b4c8c81e6e6599::t_80370c6f42fdc8 1-189
+toolkit.txt
+  s_b4c8c81e6e6599::t_cb078801d28c9a 2,16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2cd23b7ef32d21e22cbf612e6ddf8bb9c6dd4866",
+  "prompts": {},
+  "sessions": {
+    "s_b4c8c81e6e6599": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bc7e-135e-75b2-a293-4f0bd845b382",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <41711263+totalolage@users.noreply.github.com>"
+    }
+  }
+}
