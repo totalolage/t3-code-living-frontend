@@ -1,0 +1,21 @@
+starter.py
+  s_0a0a766792cc98::t_d0babc405ac6f0 423-427,429,442,444,446-447,449
+test_starter.py
+  s_0a0a766792cc98::t_167fcbb197009f 434-436
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fe76f30580236debd4ce4d11c5c8462a6627477c",
+  "prompts": {},
+  "sessions": {
+    "s_0a0a766792cc98": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bcbd-ef41-74f1-934b-1b2c82db0a2c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <41711263+totalolage@users.noreply.github.com>"
+    }
+  }
+}
