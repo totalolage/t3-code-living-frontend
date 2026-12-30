@@ -48,6 +48,7 @@ class Release(unittest.TestCase):
             Path(name).mkdir()
             (Path(name) / "keep").touch()
         Path("frontend.yaml").write_text("extends: null\npatches: []\n")
+        Path("integration.patch").touch()
         st.save(Path("frontend.lock"), [])
         st.save(
             ci.VALIDATION,

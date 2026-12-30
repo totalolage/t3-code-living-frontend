@@ -1105,8 +1105,7 @@ test("refreshReadiness records verification-error safely when getUpdateState fai
   assert.doesNotMatch(res.reason, /\/api\/hooks\//);
 });
 
-// Exercise the replayed hook with the version-returning desktop API. The
-// editable 0.1.16 base still has the older boolean download callback.
+// Exercise the version-returning desktop API when present.
 if (process.env.FRONTEND_TEST_SRC) {
   const hook = readFileSync(process.env.FRONTEND_TEST_SRC + "/components/sidebar/useUpdateEverything.ts", "utf8");
   if (hook.includes("resolveInstallVersion")) {

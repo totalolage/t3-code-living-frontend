@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import starter
 from starter import Refusal, read, require, save
 
 
@@ -162,15 +163,31 @@ def refresh(project):
         return True
 
 
+BASE = "frontend.base.json"
+
+
+def editing_base(root):
+    path = safe(root, BASE)
+    if path.exists():
+        return read(path)
+    return dict(version=starter.FIRST, sha=starter.PIN)
+
+
 def fingerprint(project):
     spec = manifest(project)
     h = hashlib.sha256(json.dumps([spec, lock(project)], sort_keys=True).encode())
+    if not spec["extends"]:
+        h.update(json.dumps(editing_base(project), sort_keys=True).encode())
+        h.update(safe(project, "integration.patch").read_bytes())
+        for module in sorted(safe(project, "frontend").glob("*.ts")):
+            h.update(module.name.encode())
+            h.update(module.read_bytes())
     for name in spec["patches"]:
         h.update(hashlib.sha256(safe(project, name).read_bytes()).digest())
     return h.hexdigest()
 
 
-def assemble(install, project, base):
+def assemble(install, project):
     """Build the full series in a throwaway index. Only check out a complete series."""
     with (
         chain(project, parents=install.local_parents) as (pins, nodes),
@@ -189,9 +206,12 @@ def assemble(install, project, base):
                 GIT_COMMITTER_DATE=date,
             )
 
+        root = nodes[0]
+        editing = editing_base(root)
+        base = install.resolve(editing["version"])
+        require(base == editing["sha"], "Unexpected editing base")
         date = install.git("show", "-s", "--format=%cI", base)
         git("read-tree", base)
-        root = nodes[0]
         git("apply", "--cached", str(safe(root, "integration.patch")))
         modules = safe(root, "frontend")
         for module in sorted(modules.glob("*.ts")):
@@ -222,6 +242,7 @@ def assemble(install, project, base):
                     tip = commit(tip, "Apply frontend patch " + name)
         return dict(
             branch="custom",
+            version=editing["version"],
             base=base,
             tip=tip,
             inherited=inherited,

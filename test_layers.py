@@ -1,3 +1,6 @@
+import base64
+import hashlib
+import json
 import io
 import os
 import shutil
@@ -10,6 +13,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import author
+import parent_ci as parent
 import release
 import layers
 import starter as st
@@ -151,6 +155,95 @@ class Layers(unittest.TestCase):
         _, data = author.capture(self.work, app.root)
         self.assertIn(b"+changed", data)
         self.assertNotIn(b"early", data)
+
+    def test_root_rebase_keeps_modules_out_of_patch(self):
+        (self.stock / "upstream").write_text("new\n")
+        sha = commit(self.stock)
+        git(self.stock, "tag", "v1.2.3")
+        with patch.object(
+            st.Installation, "record_series",
+            side_effect=lambda job, tree: dict(tree=tree),
+        ):
+            release.rebase(self.root, "1.2.3")
+        self.assertEqual(layers.editing_base(self.root), dict(version="1.2.3", sha=sha))
+        self.assertNotIn("fork.ts", (self.root / "integration.patch").read_text())
+        app = author.materialize(self.root)
+        self.assertEqual((app.repo / "stock").read_text(), "integration\n")
+        self.assertEqual((app.repo / "apps/web/src/fork.ts").read_text(), "integration")
+
+    def advance_base(self, conflict=False):
+        (self.stock / ("personal" if conflict else "upstream")).write_text("new\n")
+        sha = commit(self.stock)
+        git(self.stock, "tag", "v1.2.3")
+        st.save(self.root / layers.BASE, dict(version="1.2.3", sha=sha))
+        (self.root / "frontend/fork.ts").write_text("new parent")
+        commit(self.root)
+        self.enterContext(chdir(self.personal))
+        self.enterContext(patch.dict(os.environ, TARGET="1.2.3"))
+        self.enterContext(patch.object(
+            st.Installation, "record_series",
+            side_effect=lambda job, tree: dict(tree=tree),
+        ))
+        data = parent.candidate()
+        os.environ["LOCK_DIGEST"] = hashlib.sha256(data).hexdigest()
+        git(self.personal, "restore", ".")
+
+    def test_scheduled_base_change_regenerates_before_parent_update(self):
+        self.advance_base()
+        local = Path("patches/local.patch")
+        old = local.read_bytes()
+        parent.validate()
+        self.assertNotEqual(local.read_bytes(), old)
+        app = author.materialize(self.personal)
+        self.assertEqual((app.repo / "personal").read_text(), "one\n")
+        self.assertEqual((app.repo / "upstream").read_text(), "new\n")
+        self.assertEqual((app.repo / "apps/web/src/fork.ts").read_text(), "new parent")
+        validated = local.read_bytes()
+        git(self.personal, "restore", ".")
+        data = parent.candidate()
+        with patch.object(parent.ci, "gh", return_value="a" * 40) as gh:
+            parent.commit(data, "1.2.3")
+        fields = json.loads(gh.call_args_list[0].kwargs["payload"])["variables"]
+        additions = {item["path"]: base64.b64decode(item["contents"])
+                     for item in fields["changes"]["additions"]}
+        self.assertEqual(additions[str(local)], validated)
+        self.assertEqual(additions["frontend.lock"], data)
+        git(self.personal, "restore", ".")
+        with patch.object(release.ci, "latest_stable", return_value="1.2.3"):
+            release.rebase(self.personal, "1.2.3", {"fixture/root": self.root})
+        self.assertEqual(local.read_bytes(), validated)
+        commit(self.personal)
+        _, tree, result = release.editing_checkout(self.personal, None)
+        self.assertEqual(tree, app.repo)
+        self.assertEqual(result["version"], "1.2.3")
+
+    def test_editing_checkout_made_by_earlier_tools(self):
+        app = author.materialize(self.work)
+        path = app.root / "baseline.json"
+        baseline = st.read(path)
+        del baseline["version"]
+        st.save(path, baseline)
+        _, tree, result = release.editing_checkout(self.work, None)
+        self.assertEqual((tree, result["version"]), (app.repo, st.FIRST))
+        with patch.object(release, "replay") as replay:
+            release.editing_checkout(self.work, "1.2.3")
+        replay.assert_called_once_with(self.work, "1.2.3", None)
+
+    def test_scheduled_base_conflict_reports_existing_failure(self):
+        self.advance_base(conflict=True)
+        with self.assertRaises(subprocess.CalledProcessError):
+            parent.validate()
+        git(self.personal, "restore", ".")
+        with (
+            patch.dict(os.environ, BUILD_RESULT="failure"),
+            patch.object(parent.ci, "current_main", return_value=True),
+            patch.object(parent, "issue", return_value=None),
+            patch.object(parent, "report") as report,
+            patch.object(parent, "commit") as publish,
+        ):
+            parent.finish()
+        self.assertEqual(report.call_args.args[2], "stable build")
+        publish.assert_not_called()
 
     def test_pin_only_published_parent_with_local_patch_edits(self):
         with self.assertRaisesRegex(ValueError, "no parent"):

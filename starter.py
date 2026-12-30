@@ -758,10 +758,9 @@ class Installation:
         if not (self.repo / ".git").exists():
             self.git("init", "-b", "custom")
         if not (self.root / "baseline.json").exists():
-            base = self.resolve(FIRST)
             from layers import assemble
 
-            baseline = assemble(self, project or HERE, base)
+            baseline = assemble(self, project or HERE)
             if not self.git("branch", "--list", "custom"):
                 self.git("switch", "-c", "custom", baseline["tip"])
             require(

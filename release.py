@@ -15,7 +15,7 @@ from pathlib import Path
 import ci_release as ci
 import layers
 import toolkit
-from author import git, installation, workspace
+from author import git, installation, materialize, workspace
 from starter import install_owner, read, require, save
 
 
@@ -171,7 +171,96 @@ def test(project, run, tree, result, browser):
     require(not any(codes.values()), "One or more suites failed")
 
 
-def pin(project, parents=None):
+def editing_checkout(project, version, parents=None):
+    commit = committed(project)
+    app = materialize(project, parents)
+    baseline = read(app.root / "baseline.json")
+    target = baseline.get("version", ci.st.FIRST)
+    if version is not None and ci.stable_version(version) != target:
+        return replay(project, version, parents)
+    require(app.snapshot()["tip"] == baseline["tip"], "Capture and commit source edits first")
+    run = Path(tempfile.mkdtemp(prefix="test-", dir=app.root.parent))
+    tree = git(app.repo, "rev-parse", "HEAD^{tree}")
+    print(f"v{target} tree {tree}", file=sys.stderr)
+    print(app.repo, flush=True)
+    return run, app.repo, dict(commit=commit, tree=tree, version=target)
+
+
+def regenerate(project, target, parents=None):
+    """Replay the old lock, then reconstruct its local commits in a separate index."""
+    spec = layers.manifest(project)
+    names = [name for name in spec["patches"] if layers.safe(project, name).stat().st_size]
+    modules = []
+    if not spec["extends"]:
+        names.insert(0, "integration.patch")
+        modules = sorted(layers.safe(project, "frontend").glob("*.ts"))
+    with tempfile.TemporaryDirectory() as tmp:
+        run = Path(tmp).resolve()
+        app = installation(run)
+        app.local_parents = parents
+        with contextlib.chdir(project), contextlib.redirect_stdout(sys.stderr):
+            job = ci.candidate(app, target["version"], out=run)
+        require(job["base"] == target.get("sha", job["base"]), "Unexpected editing base")
+        tree = Path(job["tree"])
+        start = f"HEAD~{len(names)}"
+        commits = git(tree, "rev-list", "--reverse", start + "..HEAD").splitlines()
+        edits = {}
+
+        def index(*args):
+            return app.command(tree, "git", *args, GIT_INDEX_FILE=str(run / "index"))
+
+        index("read-tree", start)
+        for name, commit in zip(names, commits, strict=True):
+            injected = modules if name == "integration.patch" else []
+            data = subprocess.check_output(
+                ["git", "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff",
+                 commit + "^", commit, "--", ".",
+                 *(f":(exclude)apps/web/src/{module.name}" for module in injected)],
+                cwd=tree,
+            )
+            edits[name] = data
+            if data:
+                patch = run / "check.patch"
+                patch.write_bytes(data)
+                index("apply", "--cached", patch)
+            for module in injected:
+                blob = index("hash-object", "-w", module)
+                index("update-index", "--add", "--cacheinfo", f"100644,{blob},apps/web/src/{module.name}")
+        require(index("write-tree") == git(tree, "rev-parse", "HEAD^{tree}"),
+                "Regenerated patches changed the replay tree")
+        if not spec["extends"]:
+            edits[layers.BASE] = (json.dumps(dict(version=target["version"], sha=job["base"])) + "\n").encode()
+        return edits
+
+
+def parent_edits(project, previous, proposed, parents=None, version=None):
+    edits = toolkit.changes(project, previous[0], proposed[0], parents=parents)
+    if previous[-1] != proposed[-1] or version:
+        with tempfile.TemporaryDirectory() as tmp:
+            def base(pin, name):
+                root = Path(tmp) / name
+                layers.fetch(pin["repo"], pin["revision"], root, parents=parents)
+                return layers.editing_base(root)
+
+            target = base(proposed[-1], "new")
+            if version:
+                require(target["version"] == version, "Parent has a different editing base")
+            if target != base(previous[-1], "old"):
+                edits.update(regenerate(project, target, parents))
+    return edits
+
+
+def rebase(project, version, parents=None):
+    version = ci.stable_version(version)
+    committed(project)
+    if layers.manifest(project)["extends"]:
+        pin(project, parents, version=version)
+    else:
+        toolkit.apply(project, regenerate(project, dict(version=version), parents))
+        print(f"Rebased integration on v{version}. Review the changes with git diff.")
+
+
+def pin(project, parents=None, *, version=None):
     parent = layers.manifest(project)["extends"]
     require(parent, "This layer has no parent")
     lock = layers.safe(project, "frontend.lock")
@@ -192,11 +281,11 @@ def pin(project, parents=None):
                 target in ci.release_targets(revision, releases),
                 f"Waiting for a complete published parent release for v{target} at {revision}",
             )
-        edits = toolkit.changes(project, previous[0], proposed[0], parents=parents)
+        edits = parent_edits(project, previous, proposed, parents, version)
         if edits:
             require(
                 not git(project, "status", "--porcelain", "--", *edits),
-                "Commit or stash edits to managed files first",
+                "Commit or stash edits to affected files first",
             )
         toolkit.apply(project, edits)
         if proposed != previous:

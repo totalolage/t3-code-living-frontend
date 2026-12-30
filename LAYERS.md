@@ -17,7 +17,7 @@ your own owner and repository. Use a new directory outside the clone.
 cd ../my-ui
 gh repo create OWNER/my-ui --private --source=. --remote=origin --push
 gh variable set FRONTEND_RELEASES --body true
-gh workflow run frontend-release.yml --ref main -f version=0.1.16
+gh workflow run frontend-release.yml --ref main -f version=0.1.18
 ```
 
 Enable Issues and Actions and allow Actions to update main. Dispatch the version
@@ -40,7 +40,7 @@ git -C "$src" status
 
 Select http://127.0.0.1:5733 in the desktop custom frontend menu for live edits.
 Use --port to change it. Edit apps/web in the printed source checkout. The
-editable base is T3 v0.1.16. CI replays the series for newer desktop versions.
+pinned root sets the editable T3 version in `frontend.base.json`.
 Use a compatible desktop for local development. Stop dev before publishing and
 switch back to the installed folder for ordinary use.
 
@@ -65,7 +65,8 @@ release in.
    For a tooling-only change, commit the packaging edits directly.
 3. Run `./t3-frontend test --version X --browser PATH ...` for the current
    stable T3 version. Use browser paths relative to `apps/web`. Omitting
-   `--browser` skips that suite. The command replays HEAD, runs `vp i`, then
+   `--browser` skips that suite. At the editing version the command uses the clean, captured checkout
+   printed by `source`. It runs `vp i`, then
    runs the check, web build, unit, browser and packaging suites in parallel.
    Inspect each log and the printed `result.json`. Reproduce any suspected
    known failure on the pinned parent's tree at the same T3 version before
@@ -74,7 +75,8 @@ release in.
 4. Get an independent review of the exact commit. Run `./t3-frontend replay
    --version X`. Its tree hash **must equal the tested tree hash** in
    `result.json` before pushing. Check the commit and version too. Retest
-   and repeat review after changes. Both commands default to the target in
+   and repeat review after changes. `test` defaults to the editing base and uses a separate replay for any
+   other explicit version. `replay` defaults to the target in
    `frontend.validation.json` when it matches the lock, otherwise the latest
    eligible stable release. Each replay prints a fresh source path and keeps
    earlier runs for inspection.
@@ -92,7 +94,7 @@ release in.
    let its **Frontend parent updates** job do it. `pin` requires the
    parent's main commit to have a complete release for the latest stable T3.
    Review the lock, managed files and validation record, including any new
-   files. Local patch edits are preserved. Commit and repeat testing, review,
+   files. Commit patch edits first when the base changes. Commit and repeat testing, review,
    replay and release there.
 7. On the desktop using this layer, with T3 running and a matching release
    subscription, run `./t3-frontend install --wait STATE_DIR` from the clean
@@ -107,7 +109,7 @@ Each path must be a clean checkout. Other parents still come from GitHub.
 
 - `pin` takes a local direct parent's HEAD and managed files without waiting
   for publication. Keep the pin local until that commit is released.
-- `replay` and `test` read the exact locked commits from those checkouts.
+- `source`, `replay` and `test` read the exact locked commits from those checkouts.
   A missing commit stops the command.
 - For each failed unit or browser suite, `result.json` lists failed tests
   and files under `failures`, or an `error` if the Vitest report is unavailable.
@@ -128,11 +130,27 @@ the one in `live/frontend.json`. Without the variable the field is absent. A
 rollback creates a new generation without it. An installer older than this
 option ignores the variable, so treat a missing `by` as somebody else's build.
 
-Always capture from the older editable base. Regenerating a patch against a
-newer T3 produces a large, noisy diff. Replay uses a three-way merge. Lines
-next to upstream changes can conflict on every update. Choose stable neighbours
-for additions and prefer new files. When a structure is absent from the editable
-base, add a component or stylesheet beside it instead of editing it.
+## Move the editing base
+
+After a new stable T3 release, run `./t3-frontend rebase --version X` in
+the clean root repository. This replays the integration on that tag and
+updates `integration.patch` and the version and commit in `frontend.base.json`.
+Keep the modules in `frontend/` separate. Review and commit the changes,
+then test and release as above.
+
+In each child, `pin` moves the base with the parent. The same `rebase`
+command pins the parent and checks that its editing base is X. Both accept
+local parents. During a base change the tools replay the old lock on the
+new T3 tag, regenerate each local patch separately and reapply them to the
+replayed old parent. The resulting tree must match the replay before the
+new pin is applied. Test again with the new parent. Earlier roots without
+a base file use the original T3 release.
+
+For the first upgrade from tools without this command, run
+`python3 /path/to/updated/root/t3-frontend pin` from the child or let the
+hosted parent job upgrade it. An old local `pin` only updates the lock
+and tools. A conflict during regeneration leaves the old patches in place.
+Resolve it against the old pin before retrying.
 
 `./t3-frontend publish -m "Add shortcuts"` combines capture, commit and push
 on main. It pushes only to this layer's origin. Use separate steps above when

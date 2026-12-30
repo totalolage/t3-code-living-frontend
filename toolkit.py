@@ -72,7 +72,9 @@ def refresh(root):
             previous and proposed and previous[0]["repo"] == proposed[0]["repo"],
             "Unexpected parent change",
         )
-        edits = changes(root, previous[0], proposed[0])
+        from release import parent_edits
+
+        edits = parent_edits(root, previous, proposed)
         apply(root, edits)
         layers.save(root / "frontend.lock", proposed)
         return True

@@ -19,7 +19,7 @@ your declared patches. Only extend a parent that already publishes releases.
 Living Front-end discovers the latest published stable T3 release. Each child
 checks the public GitHub releases of its direct parent hourly and on main
 pushes. It builds all stable versions with an uploaded archive and manifest under
-the exact version and pinned parent SHA. Manual requests take a bare stable version (`0.1.16`) and have the same gate.
+the exact version and pinned parent SHA. Manual requests take a bare stable version (`0.1.18`) and have the same gate.
 Nightly archives and failure issues are ignored. A parent with only nightlies
 leaves the child waiting until a stable release is available.
 If the parent fails, descendants wait without filing duplicate repair issues.
@@ -69,8 +69,12 @@ desktop release, a fresh read-only runner reproduces the lock’s SHA-256 digest
 and runs the release preparation, tests, checks, build and verification against
 the latest stable desktop. Only follow parents you trust. Inherited code runs
 during validation and can read the child checkout, including private source.
-The write job runs the child's own resolver again, checks for the same lock,
-and commits the managed tools, `frontend.lock` and `frontend.validation.json`
+When the root editing base changes, the build first regenerates the child's
+patches against its old ancestry on the new base and verifies the replay tree
+as described in [Move the editing base](LAYERS.md#move-the-editing-base).
+A conflict or changed tree goes through the usual failed update path.
+The write job independently regenerates the patches, checks for the same lock,
+and commits the regenerated patches, managed tools, `frontend.lock` and `frontend.validation.json`
 together with the original main SHA as an atomic
 precondition. No build files transfer to the writer. If either branch moves
 during validation, the next poll can try the updated combination.

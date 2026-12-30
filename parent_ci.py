@@ -11,6 +11,7 @@ import sys
 import ci_release as ci
 import layers
 import toolkit
+import release
 
 TITLE = "Frontend parent update failed"
 LOCK = Path("frontend.lock")
@@ -141,7 +142,12 @@ def managed_changes():
         previous and proposed and previous[0]["repo"] == proposed[0]["repo"],
         "Unexpected parent change",
     )
-    return toolkit.changes(Path.cwd(), previous[0], proposed[0])
+    data = LOCK.read_bytes()
+    try:
+        ci.st.save(LOCK, previous)
+        return release.parent_edits(Path.cwd(), previous, proposed)
+    finally:
+        LOCK.write_bytes(data)
 
 
 def validate():

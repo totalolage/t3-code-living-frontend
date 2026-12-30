@@ -1,5 +1,5 @@
 diff --git a/apps/web/src/bootstrap.ts b/apps/web/src/bootstrap.ts
-index bb68a57a..54a5b5fa 100644
+index bb68a57a871cb9b34d386be83ef4d411b9ed5352..54a5b5fabcf8f879f6486b4cdc27db50645cc11e 100644
 --- a/apps/web/src/bootstrap.ts
 +++ b/apps/web/src/bootstrap.ts
 @@ -11,7 +11,9 @@ for (const name of ["dispose", "asyncDispose"] as const) {
@@ -13,8 +13,27 @@ index bb68a57a..54a5b5fa 100644
    .then(({ startup }) => startup)
    .catch((error: unknown) => {
      if (!chunkLoadState.reloadScheduled) showBootError(error);
+diff --git a/apps/web/src/components/desktop/SnapShotCoordinator.tsx b/apps/web/src/components/desktop/SnapShotCoordinator.tsx
+index 661d8fe3204f61adca9438ad357e24484019fa71..0e65e6337670f8d87b0f3e789041ea64d8bceaaf 100644
+--- a/apps/web/src/components/desktop/SnapShotCoordinator.tsx
++++ b/apps/web/src/components/desktop/SnapShotCoordinator.tsx
+@@ -61,12 +61,12 @@ import { readComposerImageBytes } from "../chat/composerAttachmentFiles";
+ type CaptureTarget = DraftId | ScopedThreadRef;
+ type CaptureFailure = "missing-project" | "delivery";
+ 
+-function isSameCaptureTarget(a: CaptureTarget, b: CaptureTarget): boolean {
++export function isSameCaptureTarget(a: CaptureTarget, b: CaptureTarget): boolean {
+   if (typeof a === "string" || typeof b === "string") return a === b;
+   return a.environmentId === b.environmentId && a.threadId === b.threadId;
+ }
+ 
+-function resolveExistingSnapShotTarget(
++export function resolveExistingSnapShotTarget(
+   target: CaptureTarget,
+   routeThreadRef: ScopedThreadRef | null,
+ ): CaptureTarget | null {
 diff --git a/apps/web/src/components/desktopUpdate.logic.ts b/apps/web/src/components/desktopUpdate.logic.ts
-index ad7a5432..4d841b76 100644
+index b299f238b269963be0090982c414b745e3970e43..d5e68c411663f1176f456e5d5ce5dd70046b1b89 100644
 --- a/apps/web/src/components/desktopUpdate.logic.ts
 +++ b/apps/web/src/components/desktopUpdate.logic.ts
 @@ -1,3 +1,12 @@
@@ -62,10 +81,10 @@ index ad7a5432..4d841b76 100644
        return "download";
      }
    }
-@@ -114,7 +128,20 @@ export function getArm64IntelBuildWarningDescription(
+@@ -118,7 +132,20 @@ export const manualUpdateGuidance = msg(
  export function getDesktopUpdateButtonTooltip(
    state: DesktopUpdateState,
-   resolve: MessageResolver = m,
+   resolve: MessageResolver = mSource,
 +  readiness?: FrontendReadiness,
  ): string {
 +  if (installed() && isDownloadedInstallState(state) && !isInstallReady(state, readiness)) {
@@ -83,10 +102,10 @@ index ad7a5432..4d841b76 100644
    if (
      state.notAppliedVersion !== undefined &&
      (state.status === "available" || state.status === "downloaded") &&
-@@ -193,7 +220,11 @@ export function getDesktopUpdateButtonTooltip(
+@@ -198,7 +225,11 @@ export function getDesktopUpdateButtonTooltip(
  export function getDesktopUpdateCardTitle(
    state: DesktopUpdateState,
-   resolve: MessageResolver = m,
+   resolve: MessageResolver = mSource,
 +  readiness?: FrontendReadiness,
  ): string {
 +  if (installed() && state.downloadedVersion && !isInstallReady(state, readiness)) {
@@ -95,7 +114,7 @@ index ad7a5432..4d841b76 100644
    if (
      state.errorContext === null &&
      state.notAppliedVersion !== getDesktopUpdateDownloadedVersion(state)
-@@ -201,7 +232,7 @@ export function getDesktopUpdateCardTitle(
+@@ -206,7 +237,7 @@ export function getDesktopUpdateCardTitle(
      if (state.status === "available") return resolve(msg("Update ready to download"));
      if (state.status === "downloaded") return resolve(msg("Update ready to install"));
    }
@@ -104,7 +123,7 @@ index ad7a5432..4d841b76 100644
  }
  
  export function getDesktopUpdateInstallConfirmationMessage(
-@@ -246,7 +277,7 @@ export async function installDesktopUpdate(
+@@ -260,7 +291,7 @@ export async function installDesktopUpdate(
      if (awaitingFailure && state.errorContext === "install") reportFailure(state);
    });
    try {
@@ -114,18 +133,18 @@ index ad7a5432..4d841b76 100644
        return result;
      }
 diff --git a/apps/web/src/components/settings/ConnectionsSettings.logic.ts b/apps/web/src/components/settings/ConnectionsSettings.logic.ts
-index 4bc44cba..070294f9 100644
+index 7610a2a7b822e418a2a2b72aa48d5dc1e43e9e6a..b85ae351ae57ca61f144fa387b3e3df1c08a092b 100644
 --- a/apps/web/src/components/settings/ConnectionsSettings.logic.ts
 +++ b/apps/web/src/components/settings/ConnectionsSettings.logic.ts
-@@ -30,6 +30,7 @@ import {
-   type ServerAuthPolicy,
-   type ServerDirectEndpoint,
- } from "@t3tools/contracts";
+@@ -16,6 +16,7 @@ import type {
+ } from "@t3tools/contracts/ipc";
+ import type { AdvertisedEndpoint } from "@t3tools/contracts/remoteAccess";
+ import type { ServerDirectEndpoint } from "@t3tools/contracts/server";
 +import { installed, isDownloadedInstallState, isInstallReady } from "../../fork";
  import {
    getDesktopUpdateDownloadedVersion,
    resolveDesktopUpdateButtonAction,
-@@ -117,6 +118,11 @@ export function resolveLocalVersionStatusLabel(
+@@ -70,6 +71,11 @@ export function resolveLocalVersionStatusLabel(
        : resolve(msg("Downloading update"));
    }
    const action = resolveDesktopUpdateButtonAction(state);
@@ -138,10 +157,10 @@ index 4bc44cba..070294f9 100644
      action === "install" ||
      state.status === "downloaded" ||
 diff --git a/apps/web/src/components/settings/SettingsPanels.tsx b/apps/web/src/components/settings/SettingsPanels.tsx
-index f6fa7382..c3e3d2d6 100644
+index 7cb7dc2b2e2abb8acacf48bc73791315e9331c24..cf09b2d8a5de846c23f06c7e8e0a86538c775172 100644
 --- a/apps/web/src/components/settings/SettingsPanels.tsx
 +++ b/apps/web/src/components/settings/SettingsPanels.tsx
-@@ -8,7 +8,17 @@ import { PRIVACY_POLICY_URL } from "../../legalLinks";
+@@ -14,7 +14,15 @@ import { PRIVACY_POLICY_URL } from "../../legalLinks";
  import { CheckIcon } from "lucide-react";
  import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
  import { Link, useNavigate } from "@tanstack/react-router";
@@ -150,17 +169,15 @@ index f6fa7382..c3e3d2d6 100644
 +  describeReadinessGate,
 +  getReadiness,
 +  installed,
-+  isPreparationCancelled,
 +  openConfigureDialog,
 +  refreshReadiness,
-+  safePreparationError,
 +  subscribeReadiness,
 +} from "../../fork";
 +import { useRef, useState, useSyncExternalStore } from "react";
+ import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
+ import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
  import {
-   type DesktopUpdateChannel,
-   IDLE_COMPACTION_MODES,
-@@ -184,6 +194,8 @@ function AboutVersionSection() {
+@@ -186,6 +194,8 @@ function AboutVersionSection() {
    const gt = useGT();
    const messages = useMessages();
    const updateState = useDesktopUpdateState();
@@ -169,7 +186,7 @@ index f6fa7382..c3e3d2d6 100644
    const [switchChannel, setSwitchChannel] = useState<DesktopUpdateChannel | null>(null);
    const [isUpdateActionPending, setIsUpdateActionPending] = useState(false);
    const { environments } = useEnvironments();
-@@ -231,7 +243,7 @@ function AboutVersionSection() {
+@@ -234,7 +244,7 @@ function AboutVersionSection() {
      const bridge = window.desktopBridge;
      if (!bridge) return;
  
@@ -178,36 +195,7 @@ index f6fa7382..c3e3d2d6 100644
  
      if (action === "download") {
        void downloadLocalUpdate(bridge, { notifyDownloaded: false });
-@@ -267,7 +279,7 @@ function AboutVersionSection() {
-         setIsUpdateActionPending(false);
-         return;
-       }
--      void installDesktopUpdate(bridge)
-+      void installDesktopUpdate(bridge, updateState?.downloadedVersion ?? undefined)
-         .then((result) => {
-           const actionError = getDesktopUpdateActionError(result);
-           if (!actionError) return;
-@@ -280,14 +292,17 @@ function AboutVersionSection() {
-           );
-         })
-         .catch((error: unknown) => {
-+          if (isPreparationCancelled(error)) return;
-           toastManager.add(
-             stackedThreadToast({
-               type: "error",
-               title: gt`Could not install update`,
--              description:
-+              description: safePreparationError(
-                 error instanceof Error
-                   ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
--                  : gt`Install failed.`,
-+                  : error,
-+                gt`Install failed.`,
-+              ),
-             }),
-           );
-         })
-@@ -296,6 +311,7 @@ function AboutVersionSection() {
+@@ -251,6 +261,7 @@ function AboutVersionSection() {
      }
  
      if (typeof bridge.checkForUpdate !== "function") return;
@@ -215,7 +203,7 @@ index f6fa7382..c3e3d2d6 100644
      void checkProviderUpdates();
      void bridge
        .checkForUpdate()
-@@ -327,13 +343,13 @@ function AboutVersionSection() {
+@@ -282,13 +293,13 @@ function AboutVersionSection() {
        });
    };
  
@@ -231,9 +219,9 @@ index f6fa7382..c3e3d2d6 100644
          : null;
    const buttonDisabled =
      action === "none"
-@@ -354,6 +370,47 @@ function AboutVersionSection() {
-       ? gt`Update available.`
-       : (disabledReason ?? gt`Current version of the application.`);
+@@ -327,6 +338,49 @@ function AboutVersionSection() {
+       (disabledReason ?? gt`Current version of the application.`)
+     );
  
 +  const customFrontendDescription = (() => {
 +    if (readiness.status === "checking") {
@@ -268,7 +256,9 @@ index f6fa7382..c3e3d2d6 100644
 +    if (!bridge?.restoreBundledFrontend) return;
 +    const confirmed = await ensureLocalApi()
 +      .dialogs.confirm(
-+        gt`Switch to the bundled frontend and reload this window?\n\nYour desktop version will not change until you install an update from the bundled frontend.`,
++        gt`Switch to the bundled frontend and reload this window?
++
++Your desktop version will not change until you install an update from the bundled frontend.`,
 +        { initialFocus: "cancel" },
 +      )
 +      .catch(() => false);
@@ -279,7 +269,7 @@ index f6fa7382..c3e3d2d6 100644
    return (
      <>
        <SettingsRow
-@@ -447,7 +504,10 @@ function AboutVersionSection() {
+@@ -420,7 +474,10 @@ function AboutVersionSection() {
                  <SelectItem
                    hideIndicator
                    value="nightly"
@@ -291,7 +281,7 @@ index f6fa7382..c3e3d2d6 100644
                  >
                    <T>Nightly</T>
                  </SelectItem>
-@@ -484,6 +544,47 @@ function AboutVersionSection() {
+@@ -457,6 +514,47 @@ function AboutVersionSection() {
            }
          />
        ) : null}
@@ -340,13 +330,13 @@ index f6fa7382..c3e3d2d6 100644
        {switchChannel === null ? null : (
          <UpdateTrackSwitchDialog channel={switchChannel} onClose={() => setSwitchChannel(null)} />
 diff --git a/apps/web/src/components/settings/UpdateTrackSwitchDialog.tsx b/apps/web/src/components/settings/UpdateTrackSwitchDialog.tsx
-index 7ed72cfa..3f5ed56f 100644
+index 09db3b555643001b523f9cae09f7f496fe0e9894..0a3deffb3f3dae1d3a8c5b9444f6fe4a185eb0be 100644
 --- a/apps/web/src/components/settings/UpdateTrackSwitchDialog.tsx
 +++ b/apps/web/src/components/settings/UpdateTrackSwitchDialog.tsx
 @@ -1,3 +1,4 @@
 +import { installed, isStableVersion } from "../../fork";
  import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
- import { m as resolveMessage } from "~/i18n/messages";
+ 
  import { useAtomValue } from "@effect/atom-react";
 @@ -100,6 +101,10 @@ function SwitchPlan({
    const [checking, setChecking] = useState(false);
@@ -359,21 +349,15 @@ index 7ed72cfa..3f5ed56f 100644
    const idle = nothingToMove(
      {
        label,
-@@ -161,10 +166,12 @@ function SwitchPlan({
-                   }
-                 : {}),
-               // Install only a build the database check covers, pinned so nothing replaces it.
--              installLocal: async (reportError) => {
-+              installLocal: async (reportError, pinned) => {
+@@ -165,6 +170,7 @@ function SwitchPlan({
                  const { downloadedVersion } = await bridge.getUpdateState();
                  if (
                    downloadedVersion === null ||
-+                  (pinned !== undefined && downloadedVersion !== pinned) ||
 +                  (installed() && !isStableVersion(downloadedVersion)) ||
                    !acceptsTrackSwitchRelease(downloadedVersion, release.channel, release.version)
                  ) {
                    reportError(
-@@ -210,7 +217,10 @@ function SwitchPlan({
+@@ -212,7 +218,10 @@ function SwitchPlan({
        restarts={everything.restarts}
        confirmLabel={checking ? gt`Checking…` : gt`Switch to ${{ label }}`}
        busy={checking}
@@ -386,13 +370,13 @@ index 7ed72cfa..3f5ed56f 100644
      />
    );
 diff --git a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
-index bf95ddc2..d65ae4b9 100644
+index 1c2d737e31dbaa4b77359a0860cd948e1344f62e..7b3a6a935a0ef41a46d870d1b87d55bce80290c1 100644
 --- a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
 +++ b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
-@@ -3,7 +3,24 @@ import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
- import { type DesktopBridge, type DesktopUpdateState } from "@t3tools/contracts";
- import { TriangleAlertIcon } from "lucide-react";
- import { msg, T, useGT, useMessages } from "gt-react";
+@@ -6,7 +6,24 @@ import { desktopDownloadPage } from "@t3tools/shared/cliRelease";
+ import * as Schema from "effect/Schema";
+ import { ArrowUpCircleIcon, TriangleAlertIcon } from "lucide-react";
+ import { getMessages, msg, T, useGT, useMessages } from "gt-react";
 -import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
 +import {
 +  getReadiness,
@@ -414,43 +398,30 @@ index bf95ddc2..d65ae4b9 100644
 +} from "react";
  import { flushSync } from "react-dom";
  import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
- import { isElectron } from "../../env";
-@@ -155,7 +172,7 @@ export async function downloadLocalUpdate(
- ): Promise<boolean> {
+ import { requestConfirmDialog } from "../../confirmDialog";
+@@ -166,7 +183,7 @@ export async function downloadLocalUpdate(
+ ): Promise<string | null> {
    try {
      const result = await bridge.downloadUpdate();
 -    if (result.completed && notifyDownloaded) {
 +    if (result.completed && notifyDownloaded && (!installed() || isInstallReady(result.state))) {
-       showDesktopUpdateDownloadedToast(bridge, result.state);
+       showDesktopUpdateDownloadedToast(bridge, result.state, await getMessages());
      }
-     const actionError = shouldToastDesktopUpdateActionResult(result)
-@@ -180,7 +197,9 @@ export async function installLocalUpdate(
-   try {
-     const result = await installDesktopUpdate(bridge, expectedVersion);
-     if (!result.accepted) {
--      showDesktopUpdateDownloadedToast(bridge, result.state);
-+      if (!installed() || isInstallReady(result.state)) {
-+        showDesktopUpdateDownloadedToast(bridge, result.state);
-+      }
-       return false;
+     const actionError = getDesktopUpdateActionError(result);
+@@ -199,10 +216,11 @@ export async function installLocalUpdate(
      }
-     const actionError = shouldToastDesktopUpdateActionResult(result)
-@@ -190,9 +209,13 @@ export async function installLocalUpdate(
-     reportError(m(msg("Could not install update")), actionError);
-     return false;
+     return result.accepted;
    } catch (error) {
 +    if (isPreparationCancelled(error)) return false;
+     const m = await getMessages();
      reportError(
        m(msg("Could not install update")),
--      thrownErrorMessage(error, m) ?? m(msg("An unexpected error occurred.")),
-+      safePreparationError(
-+        thrownErrorMessage(error, m) ?? error,
-+        m(msg("An unexpected error occurred.")),
-+      ),
+-      thrownErrorMessage(error, m) ?? m(msg("Install failed.")),
++      safePreparationError(thrownErrorMessage(error, m) ?? error, m(msg("Install failed."))),
      );
      return false;
    }
-@@ -236,10 +259,22 @@ function SidebarUpdateControl() {
+@@ -323,10 +341,22 @@ function SidebarUpdateControl() {
      }
    }
  
@@ -473,10 +444,10 @@ index bf95ddc2..d65ae4b9 100644
 +        ? isInstallReady(state, readiness)
 +        : isTargetReady(rawLocalUpdateVersion, readiness)));
 +  const localUpdateVersion = desktopReadyForEverything ? rawLocalUpdateVersion : null;
-   const everything = useUpdateEverything(localUpdateVersion, undefined, isConfirmingEverything);
-   const checkProviderUpdates = useCheckProviderUpdates();
-   const runsEverything = everything.hasUpdates && !isDownloading;
-@@ -271,7 +306,7 @@ function SidebarUpdateControl() {
+   // A ready installer stays on the version the user confirmed. Only a download refreshes the feed.
+   const everything = useUpdateEverything(
+     localUpdateVersion,
+@@ -364,7 +394,7 @@ function SidebarUpdateControl() {
      ? everything.summary
      : showUpdateDetails
        ? state
@@ -485,20 +456,7 @@ index bf95ddc2..d65ae4b9 100644
          : gt`Update available`
        : showCheckIcon
          ? gt`Checking for updates…`
-@@ -348,7 +383,11 @@ function SidebarUpdateControl() {
-         setIsActionPending(false);
-         return;
-       }
--      void installLocalUpdate(bridge).finally(() => setIsActionPending(false));
-+      void installLocalUpdate(
-+        bridge,
-+        undefined,
-+        state.downloadedVersion ?? localUpdateVersion ?? undefined,
-+      ).finally(() => setIsActionPending(false));
-       return;
-     }
- 
-@@ -381,6 +420,7 @@ function SidebarUpdateControl() {
+@@ -456,6 +486,7 @@ function SidebarUpdateControl() {
          );
        });
      setProviderCheck("button");
@@ -506,7 +464,7 @@ index bf95ddc2..d65ae4b9 100644
      const providersChecked = checkProviderUpdates().finally(() => setProviderCheck(null));
      void Promise.allSettled([appCheck, providersChecked]).then(() => setIsActionPending(false));
    };
-@@ -392,26 +432,34 @@ function SidebarUpdateControl() {
+@@ -467,13 +498,13 @@ function SidebarUpdateControl() {
      setIsActionPending(true);
      const result = await settlePromise(() =>
        everything.run({
@@ -518,14 +476,11 @@ index bf95ddc2..d65ae4b9 100644
              }
            : {}),
 -        ...(bridge && action !== "none"
--          ? { installLocal: (reportError) => installLocalUpdate(bridge, reportError) }
 +        ...(bridge && desktopReadyForEverything && action !== "none"
-+          ? {
-+              installLocal: (reportError, pinned) =>
-+                installLocalUpdate(bridge, reportError, pinned),
-+            }
-           : {}),
-       }),
+           ? {
+               installLocal: (reportError, version) =>
+                 installLocalUpdate(bridge, version, reportError),
+@@ -483,13 +514,18 @@ function SidebarUpdateControl() {
      );
      if (result._tag === "Failure") {
        const error = squashAtomCommandFailure(result);
@@ -533,7 +488,7 @@ index bf95ddc2..d65ae4b9 100644
 -        stackedThreadToast({
 -          type: "error",
 -          title: gt`Could not update everything`,
--          description: thrownErrorMessage(error, m) ?? gt`An unexpected error occurred.`,
+-          description: thrownErrorMessage(error, messages) ?? gt`An unexpected error occurred.`,
 -        }),
 -      );
 +      if (!isPreparationCancelled(error)) {
@@ -542,7 +497,7 @@ index bf95ddc2..d65ae4b9 100644
 +            type: "error",
 +            title: gt`Could not update everything`,
 +            description: safePreparationError(
-+              thrownErrorMessage(error, m) ?? error,
++              thrownErrorMessage(error, messages) ?? error,
 +              gt`An unexpected error occurred.`,
 +            ),
 +          }),
@@ -551,46 +506,23 @@ index bf95ddc2..d65ae4b9 100644
      }
      setIsActionPending(false);
    };
-@@ -470,7 +518,10 @@ function SidebarUpdateControl() {
-             current={everything.machines}
-             local={local}
-             icon={statusIcon}
--            {...(run.localVersion === null && action === "install" && window.desktopBridge
-+            {...(run.localVersion === null &&
-+            action === "install" &&
+@@ -567,7 +603,8 @@ function SidebarUpdateControl() {
+             {...(run.localVersion === null &&
+             action === "install" &&
+             localUpdateVersion !== null &&
+-            window.desktopBridge
 +            window.desktopBridge &&
 +            (!installed() || isInstallReady(state, readiness))
                ? {
                    onRestart: async () => {
                      saveUpdateEverythingResult({
-@@ -480,7 +531,13 @@ function SidebarUpdateControl() {
-                       failures: [],
-                       restarting: [],
-                     });
--                    if (!(await installLocalUpdate(window.desktopBridge!))) {
-+                    if (
-+                      !(await installLocalUpdate(
-+                        window.desktopBridge!,
-+                        undefined,
-+                        localUpdateVersion ?? undefined,
-+                      ))
-+                    ) {
-                       clearSavedUpdateEverythingResult();
-                     }
-                   },
 diff --git a/apps/web/src/components/sidebar/useUpdateEverything.ts b/apps/web/src/components/sidebar/useUpdateEverything.ts
-index 22f56292..25d25741 100644
+index 2ca896a6aeecb2f0a2feafa95bc52d2cb0573207..b607cfed9dcdc253ec28e4c97e48feb1c2060153 100644
 --- a/apps/web/src/components/sidebar/useUpdateEverything.ts
 +++ b/apps/web/src/components/sidebar/useUpdateEverything.ts
-@@ -1,7 +1,18 @@
-+import {
-+  installed,
-+  isPreparationCancelled,
-+  isStableVersion,
-+  prepare,
-+  safePreparationError,
-+} from "../../fork";
- import { msg, useMessages } from "gt-react";
+@@ -1,10 +1,21 @@
+-import { getMessages, useMessages } from "gt-react";
++import { getMessages, msg, useMessages } from "gt-react";
  import { useAtomValue } from "@effect/atom-react";
  import { connectionErrorText } from "@t3tools/client-runtime/connection";
 -import { cliReleaseChannelOf, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
@@ -600,19 +532,20 @@ index 22f56292..25d25741 100644
 +  desktopUpdateChannelOf,
 +} from "@t3tools/shared/cliRelease";
  import * as AsyncResult from "effect/reactivity/AsyncResult";
- import { Atom } from "effect/reactivity";
+ import * as Atom from "effect/reactivity/Atom";
  
-@@ -132,7 +143,7 @@ export function useUpdateEverything(
-       installLocal,
-     }: {
-       downloadLocal?: (reportError: ReportLocalUpdateError) => Promise<boolean>;
--      installLocal?: (reportError: ReportLocalUpdateError) => Promise<boolean>;
-+      installLocal?: (reportError: ReportLocalUpdateError, pinned?: string) => Promise<boolean>;
-     }) => {
-       const localFailures: Array<string> = [];
-       const reportLocalError: ReportLocalUpdateError = (title, description) => {
-@@ -178,8 +189,51 @@ export function useUpdateEverything(
-       const providerFailures = new Map<UpdateRunMachine["environmentId"], string>();
++import {
++  installed,
++  isPreparationCancelled,
++  isStableVersion,
++  prepare,
++  safePreparationError,
++} from "../../fork";
+ import { APP_VERSION } from "~/branding";
+ import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
+ import { isElectron } from "~/env";
+@@ -196,9 +207,63 @@ export function useUpdateEverything(
+       >();
        const finishedServers: Array<{ label: string; outcome: ServerUpdateOutcome }> = [];
        try {
 +        let pinned: string | undefined;
@@ -623,23 +556,35 @@ index 22f56292..25d25741 100644
 +                resolve(msg("Nightly desktop updates are not supported on a custom frontend.")),
 +              );
 +            }
-+            if (downloadLocal && !(await downloadLocal(reportLocalError))) {
++            const downloaded = downloadLocal ? await downloadLocal(reportLocalError) : undefined;
++            if (downloadLocal && !downloaded) {
 +              throw new Error(
 +                safePreparationError(
 +                  localFailures.join(" "),
-+                  resolve(msg("Could not download the desktop update.")),
++                  resolve(msg("Could not download update.")),
 +                ),
 +              );
 +            }
 +
-+            pinned = await prepare(channelSwitch ? undefined : (localVersion ?? undefined));
++            const expected =
++              downloaded ?? (channelSwitch ? undefined : (localVersion ?? undefined));
 +            if (
 +              channelSwitch &&
-+              (!pinned ||
-+                !isStableVersion(pinned) ||
++              expected &&
++              (!isStableVersion(expected) ||
++                !acceptsTrackSwitchRelease(expected, channelSwitch.channel, channelSwitch.version))
++            ) {
++              throw new Error(resolve(msg("Desktop download changed. Retry.")));
++            }
++
++            pinned = await prepare(expected);
++            if (
++              !pinned ||
++              !isStableVersion(pinned) ||
++              (channelSwitch &&
 +                !acceptsTrackSwitchRelease(pinned, channelSwitch.channel, channelSwitch.version))
 +            ) {
-+              throw new Error(resolve(msg("Track download changed.")));
++              throw new Error(resolve(msg("Desktop download changed. Retry.")));
 +            }
 +          } catch (prepError) {
 +            if (isPreparationCancelled(prepError)) {
@@ -655,26 +600,31 @@ index 22f56292..25d25741 100644
 +            );
 +          }
 +        }
-+        const remainingDownload = pinned ? undefined : downloadLocal;
          const outcome = await runUpdateEverything({
--          ...(downloadLocal ? { downloadLocal: () => downloadLocal(reportLocalError) } : {}),
-+          ...(remainingDownload
-+            ? { downloadLocal: () => remainingDownload(reportLocalError) }
-+            : {}),
-           updateProviders: async () => {
-             const runs = await providers.updateAll({ quiet: true });
-             const outcomes = runs.map((run) => {
-@@ -274,7 +328,7 @@ export function useUpdateEverything(
-               (run) => run && { ...run, phase: "installing", restartAt: null },
-             );
-             saveUpdateEverythingResult({ ...result(finishedServers), localVersion });
--            if (await installLocal(reportLocalError)) return;
-+            if (await installLocal(reportLocalError, pinned)) return;
+           prepareLocal: () =>
+-            downloadLocal ? downloadLocal(reportLocalError) : Promise.resolve(localVersion),
++            pinned || !downloadLocal
++              ? Promise.resolve(pinned ?? localVersion)
++              : downloadLocal(reportLocalError),
+           providerMachineIds,
+           updateProviders: async (notifyMachineFinished) => {
+             await providers.updateAll({
+@@ -289,7 +354,12 @@ export function useUpdateEverything(
+           const version = resolveInstallVersion
+             ? await resolveInstallVersion(reportLocalError)
+             : outcome.localVersion;
+-          if (version !== null) {
++          if (version !== null && pinned && version !== pinned) {
++            reportLocalError(
++              resolve(msg("Could not install update")),
++              resolve(msg("Desktop download changed. Retry.")),
++            );
++          } else if (version !== null) {
+             saveUpdateEverythingResult({ ...result(finishedServers), localVersion: version });
+             if (await installLocal(reportLocalError, version)) return;
              clearSavedUpdateEverythingResult();
-           }
-         }
-@@ -291,6 +345,7 @@ export function useUpdateEverything(
-         showUpdateEverythingResult(result(await Promise.all(outcome.servers)));
+@@ -308,6 +378,7 @@ export function useUpdateEverything(
+         showUpdateEverythingResult(result(await Promise.all(outcome.servers)), await getMessages());
        } catch (error) {
          setUpdateEverythingRun(() => null);
 +        if (isPreparationCancelled(error)) return;
@@ -682,10 +632,10 @@ index 22f56292..25d25741 100644
        }
      },
 diff --git a/apps/web/src/lib/bootError.ts b/apps/web/src/lib/bootError.ts
-index 8010aa97..75f43bf5 100644
+index 8a566402e191fa877b7d887b19e2a60a310b91b4..5bed9ee7cc1c6bf3838cb8c139200115e807d2fb 100644
 --- a/apps/web/src/lib/bootError.ts
 +++ b/apps/web/src/lib/bootError.ts
-@@ -294,7 +294,10 @@ export function showBootError(error: unknown) {
+@@ -297,7 +297,10 @@ export function showBootError(error: unknown) {
    reload.addEventListener("click", () => window.location.reload());
    const update = element("button", { id: "boot-error-update", type: "button", hidden: true });
    const updateNote = element("p", { id: "boot-error-update-note", hidden: true });
@@ -698,10 +648,10 @@ index 8010aa97..75f43bf5 100644
    const command = element("code", { textContent: FALLBACK_TRIAGE_COMMAND });
    const copyCommand = element("button", {
 diff --git a/apps/web/src/main.tsx b/apps/web/src/main.tsx
-index c447d6c9..3d75dac4 100644
+index 21a4ca668d954908af26b87e224e9f2efc891511..e0c704f73918e3402c3edf59f5024b029834111f 100644
 --- a/apps/web/src/main.tsx
 +++ b/apps/web/src/main.tsx
-@@ -20,6 +20,14 @@ const router = startAppServices();
+@@ -21,6 +21,14 @@ const router = startAppServices();
  const cloudConfig = resolveCloudPublicConfig();
  const { clerkPublishableKey } = cloudConfig;
  
@@ -716,7 +666,7 @@ index c447d6c9..3d75dac4 100644
  const app = <AppRoot router={router} />;
  
  // Split by runtime to keep Clerk out of local startup and clerk-js out of browser builds.
-@@ -49,6 +57,7 @@ export const startup = Promise.all([
+@@ -50,6 +58,7 @@ export const startup = Promise.all([
      if (chunkLoadState.reloadScheduled) return;
      ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
        <React.StrictMode>
@@ -724,30 +674,11 @@ index c447d6c9..3d75dac4 100644
          {ManagedAuthShell && clerkPublishableKey ? (
            <ManagedAuthShell publishableKey={clerkPublishableKey}>{app}</ManagedAuthShell>
          ) : (
-diff --git a/apps/web/src/components/desktop/SnapShotCoordinator.tsx b/apps/web/src/components/desktop/SnapShotCoordinator.tsx
-index 81065b6..b57ead3 100644
---- a/apps/web/src/components/desktop/SnapShotCoordinator.tsx
-+++ b/apps/web/src/components/desktop/SnapShotCoordinator.tsx
-@@ -51,12 +51,12 @@ import { readComposerImageBytes } from "../chat/composerAttachmentFiles";
- type CaptureTarget = DraftId | ScopedThreadRef;
- type CaptureFailure = "missing-project" | "delivery";
- 
--function isSameCaptureTarget(a: CaptureTarget, b: CaptureTarget): boolean {
-+export function isSameCaptureTarget(a: CaptureTarget, b: CaptureTarget): boolean {
-   if (typeof a === "string" || typeof b === "string") return a === b;
-   return a.environmentId === b.environmentId && a.threadId === b.threadId;
- }
- 
--function resolveExistingSnapShotTarget(
-+export function resolveExistingSnapShotTarget(
-   target: CaptureTarget,
-   routeThreadRef: ScopedThreadRef | null,
- ): CaptureTarget | null {
 diff --git a/apps/web/src/routes/__root.tsx b/apps/web/src/routes/__root.tsx
-index 7f809d5..d291f72 100644
+index ba416ab79af48d99df9d43ead32acf3d2030ff5d..0e07d40a7a607b555aa2a68b5d33dd60c36f8f45 100644
 --- a/apps/web/src/routes/__root.tsx
 +++ b/apps/web/src/routes/__root.tsx
-@@ -32,6 +32,7 @@ import { ConnectOnboardingDialog } from "../components/cloud/ConnectOnboardingDi
+@@ -35,6 +35,7 @@ import { ConnectOnboardingDialog } from "../components/cloud/ConnectOnboardingDi
  import { RelayClientInstallDialog } from "../components/cloud/RelayClientInstallDialog";
  import { SshPasswordPromptDialog } from "../components/desktop/SshPasswordPromptDialog";
  import { SnapShotCoordinator } from "../components/desktop/SnapShotCoordinator";
@@ -755,7 +686,7 @@ index 7f809d5..d291f72 100644
  import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAppActivationCoordinator";
  import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkCoordinator";
  import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepAlive";
-@@ -205,6 +206,7 @@ function RootRouteBranch() {
+@@ -212,6 +213,7 @@ function RootRouteBranch() {
        <ConnectOnboardingDialog />
        <SshPasswordPromptDialog />
        <SnapShotCoordinator />

@@ -87,8 +87,9 @@ def installation(root):
     return app
 
 
-def materialize(project):
+def materialize(project, parents=None):
     app = installation(workspace(project))
+    app.local_parents = parents
     with contextlib.redirect_stdout(sys.stderr):
         app.setup(project)
     return app
@@ -221,18 +222,17 @@ def main():
     create.add_argument("destination", type=Path)
     create.add_argument("--extends", required=True)
     sub.add_parser("dev").add_argument("--port", default=5733, type=int)
-    sub.add_parser("source")
     sub.add_parser("capture")
     sub.add_parser("publish").add_argument(
         "-m", "--message", default="Update frontend customizations"
     )
-    for action in ("replay", "test", "pin"):
+    for action in ("source", "rebase", "replay", "test", "pin"):
         command = sub.add_parser(action)
         command.add_argument(
             "--parent", action="append", default=[], metavar="OWNER/REPO=PATH"
         )
-        if action != "pin":
-            command.add_argument("--version")
+        if action not in ("pin", "source"):
+            command.add_argument("--version", required=action == "rebase")
         if action == "test":
             command.add_argument("--browser", nargs="+", action="extend", default=[])
     sub.add_parser("install").add_argument(
@@ -253,7 +253,7 @@ def main():
         patch.write_bytes(data)
         print("Review and commit", patch)
     elif args.action == "source":
-        print(materialize(project).repo)
+        print(materialize(project, layers.local_parents(args.parent)).repo)
     elif args.action == "publish":
         publish(project, workspace(project), args.message)
     else:
@@ -264,10 +264,13 @@ def main():
                 release.install(project, args.wait.expanduser().resolve())
                 return
             parents = layers.local_parents(args.parent)
-            if args.action == "pin":
+            if args.action == "rebase":
+                release.rebase(project, args.version, parents)
+            elif args.action == "pin":
                 release.pin(project, parents)
             else:
-                run, tree, result = release.replay(project, args.version, parents)
+                prepare = release.editing_checkout if args.action == "test" else release.replay
+                run, tree, result = prepare(project, args.version, parents)
                 if args.action == "test":
                     release.test(project, run, tree, result, args.browser)
         except Refusal as error:
