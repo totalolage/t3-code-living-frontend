@@ -12,7 +12,7 @@ import distribution as transport
 import starter as st
 
 
-class Distribution(unittest.TestCase):
+class DistributionFixture:
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -71,6 +71,60 @@ class Distribution(unittest.TestCase):
             result = self.install.step(phase, req, os.getpid())
         return result
 
+    def fake_gh(self):
+        gh = self.out / "gh"
+        gh.write_text("""#!/usr/bin/python3
+import os, sys
+from pathlib import Path
+out = Path(__file__).parent
+assert not {"GITHUB_TOKEN", "GH_DEBUG"} & os.environ.keys()
+assert os.getenv("GH_TOKEN") == ("override" if (out / "explicit").exists() else None)
+assert sys.argv[1:4] == ["api", "--hostname", "github.com"]
+endpoint = sys.argv[4]
+with (out / "calls").open("a") as log:
+    print(endpoint, file=log)
+if (out / "fail").exists():
+    print("private diagnostic", file=sys.stderr)
+    print("private response")
+    sys.exit(1)
+if endpoint == "repos/owner/project/releases?per_page=100&page=1":
+    assert len(sys.argv) == 5
+    name = "listing"
+elif endpoint.startswith("repos/owner/project/releases/tags/"):
+    name = "exact"
+else:
+    assert sys.argv[5:] == ["-H", "Accept: application/octet-stream"]
+    name = {"repos/owner/project/releases/assets/10": "frontend.json",
+            "repos/owner/project/releases/assets/11": "frontend.tar.gz"}[endpoint]
+sys.stdout.buffer.write((out / name).read_bytes())
+""")
+        gh.chmod(0o700)
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                PATH=str(self.out),
+                GH_TOKEN="ignored-token",
+                GITHUB_TOKEN="ignored-token",
+                GH_DEBUG="api",
+            )
+        )
+        st.save(
+            self.out / "listing",
+            [
+                dict(
+                    tag_name=ci.tag(self.target),
+                    draft=False,
+                    assets=[
+                        dict(name="frontend.json", id=10),
+                        dict(name="frontend.tar.gz", id=11),
+                    ],
+                )
+            ],
+        )
+        return gh
+
+
+class Distribution(DistributionFixture, unittest.TestCase):
     def test_fresh_prepare_repairs_cache_and_replaces_pin(self):
         target = self.target
         self.run_steps("prepare", target)
@@ -171,56 +225,6 @@ class Distribution(unittest.TestCase):
                 tar.addfile(info)
             with self.assertRaises(ValueError):
                 transport.unpack(path, self.out / str(i))
-
-    def fake_gh(self):
-        gh = self.out / "gh"
-        gh.write_text("""#!/usr/bin/python3
-import os, sys
-from pathlib import Path
-out = Path(__file__).parent
-assert not {"GITHUB_TOKEN", "GH_DEBUG"} & os.environ.keys()
-assert os.getenv("GH_TOKEN") == ("override" if (out / "explicit").exists() else None)
-assert sys.argv[1:4] == ["api", "--hostname", "github.com"]
-endpoint = sys.argv[4]
-with (out / "calls").open("a") as log:
-    print(endpoint, file=log)
-if (out / "fail").exists():
-    print("private diagnostic", file=sys.stderr)
-    print("private response")
-    sys.exit(1)
-if endpoint == "repos/owner/project/releases?per_page=100&page=1":
-    assert len(sys.argv) == 5
-    name = "listing"
-else:
-    assert sys.argv[5:] == ["-H", "Accept: application/octet-stream"]
-    name = {"repos/owner/project/releases/assets/10": "frontend.json",
-            "repos/owner/project/releases/assets/11": "frontend.tar.gz"}[endpoint]
-sys.stdout.buffer.write((out / name).read_bytes())
-""")
-        gh.chmod(0o700)
-        self.enterContext(
-            patch.dict(
-                os.environ,
-                PATH=str(self.out),
-                GH_TOKEN="ignored-token",
-                GITHUB_TOKEN="ignored-token",
-                GH_DEBUG="api",
-            )
-        )
-        st.save(
-            self.out / "listing",
-            [
-                dict(
-                    tag_name=ci.tag(self.target),
-                    draft=False,
-                    assets=[
-                        dict(name="frontend.json", id=10),
-                        dict(name="frontend.tar.gz", id=11),
-                    ],
-                )
-            ],
-        )
-        return gh
 
     def test_private_subscribe_and_offline_activation(self):
         gh = self.fake_gh()

@@ -1,5 +1,6 @@
 """Private per-installation state for the stock desktop frontend workflow."""
 
+import contextlib
 import ctypes
 import fcntl
 import hashlib
@@ -7,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -60,12 +62,22 @@ def is_stable(value):
     )
 
 
-def digest(root):
+def digest(root, replacements=None):
+    def files(folder):
+        for path in folder.iterdir():
+            mode = path.lstat().st_mode
+            require(not stat.S_ISLNK(mode), "Unexpected symlink")
+            if stat.S_ISDIR(mode):
+                yield from files(path)
+            elif stat.S_ISREG(mode) and path not in [root / name for name in LOCAL_FILES]:
+                yield path
+
     h = hashlib.sha256()
-    for path in sorted(root.rglob("*")):
-        require(not path.is_symlink(), "Unexpected symlink")
-        if path.is_file() and path not in [root / name for name in LOCAL_FILES]:
-            h.update(os.fsencode(path.relative_to(root)) + b"\0")
+    for path in sorted(files(root)):
+        h.update(os.fsencode(path.relative_to(root)) + b"\0")
+        if replacements and path in replacements:
+            h.update(hashlib.sha256(replacements[path]).digest())
+        else:
             with path.open("rb") as stream:
                 h.update(hashlib.file_digest(stream, "sha256").digest())
     return h.hexdigest()
@@ -151,6 +163,28 @@ class Installation:
             "GIT_COMMITTER_NAME": "T3 Code Living Front-end",
             "GIT_COMMITTER_EMAIL": "living-frontend@example.invalid",
         }
+
+    @contextlib.contextmanager
+    def transaction(self):
+        with (self.root / "transaction.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+            else:
+                yield True
+
+    @contextlib.contextmanager
+    def command_lock(self, read_only=False):
+        with (self.root / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH if read_only else fcntl.LOCK_EX)
+            self.lock_fds = (lock.fileno(),)
+            try:
+                if not read_only:
+                    self.place_hook()
+                yield
+            finally:
+                self.lock_fds = ()
 
     def command(self, cwd, *args, **env):
         return subprocess.check_output(
@@ -353,14 +387,26 @@ class Installation:
             else {"generation": "initial"}
         )
 
-    def publish(self, job, guard):
-        source = Path(job["tree"]) / "apps/web/dist"
-        new = self.root / ("swap-" + uuid.uuid4().hex)
+    def stage(self, source, generation):
+        new = self.root / ("swap-" + generation)
+        if new.exists():
+            shutil.rmtree(new)
         shutil.copytree(source, new, symlinks=True)
+        return new
+
+    def stamp(self, index):
+        if self.live.exists():
+            stamp = max(time.time(), (self.live / "index.html").stat().st_mtime + 1)
+            os.utime(index, (stamp, stamp))
+
+    def publish(self, job, guard, generation=None):
+        source = Path(job["tree"]) / "apps/web/dist"
+        generation = generation or uuid.uuid4().hex
+        new = self.stage(source, generation)
         require(digest(new) == job["digest"], "Damaged candidate")
         marker = {
             "target": job["target"],
-            "generation": uuid.uuid4().hex,
+            "generation": generation,
             "key": job["key"],
         }
         save(new / "frontend.json", marker)
@@ -378,9 +424,7 @@ class Installation:
                 1,
             )
         )
-        if self.live.exists():
-            stamp = max(time.time(), (self.live / "index.html").stat().st_mtime + 1)
-            os.utime(index, (stamp, stamp))
+        self.stamp(index)
         save(
             self.root / (marker["generation"] + ".json"),
             {
@@ -389,12 +433,20 @@ class Installation:
                 **({"by": self.owner} if self.owner else {}),
             },
         )
+        self.change_live(new, guard)
+        return marker
+
+    def change_live(self, new, guard):
+        from transaction import reconcile
+
+        reconcile(self)
         guard()
         if self.live.exists():
             self.swap(new)
         else:
             new.rename(self.live)
-        return marker
+            self.place_hook()
+        reconcile(self)
 
     def swap(self, new):
         """Put a new build live. No backup may ever hold the hook, even after a crash."""
@@ -481,7 +533,7 @@ class Installation:
             file.write(text)
         tmp.replace(path)
 
-    def publish_with_hook(self, action):
+    def refresh_hook(self):
         try:
             hook = self.find_hook()
         except (
@@ -500,12 +552,25 @@ class Installation:
             )
         if hook:
             self.save_hook(hook)
+
+    def publish_with_hook(self, action):
+        self.refresh_hook()
         self.local(action)
         self.place_hook()
 
-    def confirm(self, marker):
+    def confirm(self, marker, failed=False, verify_only=False):
+        from transaction import reconcile
+
         record = read(self.root / (marker["generation"] + ".json"))
-        require(digest(self.live) == record["published"], "Live files changed")
+        intact = digest(self.live) == record["published"]
+        if verify_only and intact:
+            return marker
+        if failed or not intact:
+            reconcile(self, failure=True, intact=intact)
+            if not failed:
+                raise Refusal("Live files changed")
+            return marker
+        require(not reconcile(self, intact=True), "Startup failure already recorded")
         baseline = self.root / "baseline.json"
         if (
             not record.get("distribution")
@@ -537,6 +602,7 @@ class Installation:
                 },
             )
         save(self.root / ("healthy-" + marker["generation"]), marker)
+        reconcile(self, intact=True)
         return marker
 
     def probe_source(self, req, guard):
@@ -648,10 +714,11 @@ class Installation:
             and req["host"] == self.config["host"],
             "Invalid request",
         )
-        require(
-            set(req) == {"id", "target", "action", "host", "generation"},
-            "Unexpected fields",
-        )
+        fields = {"id", "target", "action", "host", "generation"}
+        verify_only = phase == action == "failed" and req.get("verifyOnly") is True
+        if verify_only:
+            fields.add("verifyOnly")
+        require(set(req) == fields, "Unexpected fields")
         marker = self.live_marker()
 
         def guard():
@@ -679,9 +746,9 @@ class Installation:
 
                 return distribution.probe(self, req, guard)
             return self.probe_source(req, guard)
-        if phase == action == "healthy":
+        if phase == action and action in ("healthy", "failed"):
             require(marker["target"] == target, "Wrong build")
-            return self.confirm(marker)
+            return self.confirm(marker, failed=action == "failed", verify_only=verify_only)
         require(action in ("prepare", "activate"), "Invalid phase")
         if self.config.get("distribution"):
             import distribution
@@ -780,10 +847,45 @@ class Installation:
             (HERE / "workflow.ts").read_text().replace("__RUNNER__", json.dumps(runner))
         )
         require(
-            not path.exists() or path.read_text() == script, "Existing workflow differs"
+            not path.exists()
+            or path.read_text() in (script, script.replace('  failed: ["failed"],\n', "")),
+            "Existing workflow differs",
         )
         path.write_text(script)
         print("Workflow:", path)
+
+    def restore(self, copy, old, generation, marker, pid):
+        gen = old["generation"]
+        record = read(self.root / (gen + ".json"))
+        require(digest(copy) == record["published"], "Damaged backup")
+        new = self.stage(copy, generation)
+        restored = {**old, "generation": generation}
+        save(new / "frontend.json", restored)
+        index = new / "index.html"
+        html = (copy / "index.html").read_text().replace(
+            'content="' + gen + '"', 'content="' + generation + '"', 1
+        )
+        index.write_text(html)
+        self.stamp(index)
+        # Compare every copied file with the predecessor, except the two generation edits.
+        expected = digest(copy, {
+            copy / "frontend.json": json.dumps(restored, sort_keys=True).encode(),
+            copy / "index.html": html.encode(),
+        })
+        require(digest(new) == expected, "Restore differs from predecessor")
+        record.pop("by", None)
+        save(
+            self.root / (generation + ".json"),
+            {**record, "published": expected, "rollback": True},
+        )
+
+        def guard():
+            require(
+                self.running(pid) == old["target"] and self.live_marker() == marker,
+                "Desktop changed",
+            )
+
+        self.change_live(new, guard)
 
     def local(self, action):
         pid = read(self.profile / "server-runtime.json")["pid"]
@@ -804,33 +906,7 @@ class Installation:
                     continue
                 if digest(copy) != read(self.root / (gen + ".json"))["published"]:
                     continue
-                # Give rollback a fresh generation so old requests cannot become current again.
-                new = self.root / ("swap-" + uuid.uuid4().hex)
-                shutil.copytree(copy, new)
-                restored = {**old, "generation": uuid.uuid4().hex}
-                save(new / "frontend.json", restored)
-                index = new / "index.html"
-                index.write_text(
-                    index.read_text().replace(
-                        'content="' + gen + '"',
-                        'content="' + restored["generation"] + '"',
-                        1,
-                    )
-                )
-                stamp = max(time.time(), (self.live / "index.html").stat().st_mtime + 1)
-                os.utime(index, (stamp, stamp))
-                record = read(self.root / (gen + ".json"))
-                # Whoever installed the backup did not install this copy of it.
-                record.pop("by", None)
-                save(
-                    self.root / (restored["generation"] + ".json"),
-                    {**record, "published": digest(new), "rollback": True},
-                )
-                require(
-                    self.running(pid) == target and self.live_marker() == marker,
-                    "Desktop changed",
-                )
-                self.swap(new)
+                self.restore(copy, old, uuid.uuid4().hex, marker, pid)
                 return
             raise Refusal("No compatible healthy backup. Restore Bundled Frontend.")
         req = {
@@ -867,12 +943,13 @@ def main(root, action, *args):
         )
     install = Installation(root)
     read_only = action == "step" and bool(args) and args[0] == "probe"
-    with (root / "lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_SH if read_only else fcntl.LOCK_EX)
-        # If the workflow is cancelled, a surviving build must finish before another writer.
-        install.lock_fds = (lock.fileno(),)
-        if not read_only:
-            install.place_hook()
+    writer = action in ("publish", "rollback") or (
+        action == "step" and args[0] == "activate"
+    )
+    with contextlib.ExitStack() as locks:
+        if writer:
+            require(locks.enter_context(install.transaction()), "Another publication is in progress")
+        locks.enter_context(install.command_lock(read_only))
         if action == "subscribe":
             print("Release folder:", install.live)
         elif action == "releases":
@@ -910,9 +987,9 @@ def main(root, action, *args):
                         and request.get("host") == install.config["host"]
                         and str(uuid.UUID(request["id"])) == request["id"]
                     ):
-                        save(
+                        install.write_private(
                             install.live / "frontend-progress.json",
-                            {"phase": label, "id": request["id"], **failure},
+                            json.dumps({"phase": label, "id": request["id"], **failure}),
                         )
 
                 progress(phase)

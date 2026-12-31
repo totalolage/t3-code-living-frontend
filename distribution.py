@@ -1,5 +1,6 @@
 """GitHub Releases transport for the local frontend workflow."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -29,6 +30,10 @@ from starter import (
     save,
     validate,
 )
+
+
+class TransportError(Refusal):
+    pass
 
 
 class ReleaseNotPublishedError(Refusal):
@@ -99,17 +104,20 @@ def private_fetch(gh, endpoint, limit, destination, *, binary=False, token=None)
         try:
             while True:
                 ready, _, _ = select.select([proc.stdout], [], [], 30)
-                require(ready, "GitHub CLI download timed out")
+                if not ready:
+                    raise TransportError("GitHub CLI download timed out")
                 chunk = os.read(proc.stdout.fileno(), min(limit + 1, 128 << 10))
                 if not chunk:
                     break
                 limit -= len(chunk)
                 require(limit >= 0, "Download exceeds size limit")
                 out.write(chunk)
-            require(
-                proc.wait(timeout=30) == 0,
-                "GitHub CLI download failed. Check gh auth status and repository access",
-            )
+            status = proc.wait(timeout=30)
+            require(status != 4, "GitHub CLI authentication required")
+            if status:
+                raise TransportError(
+                    "GitHub CLI download failed. Check gh auth status and repository access"
+                )
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -124,6 +132,8 @@ def fetch(url, limit, destination):
                 limit -= len(chunk)
                 require(limit >= 0, "Download exceeds size limit")
                 out.write(chunk)
+        if response.length:
+            raise TransportError("Download ended early")
 
 
 def release_assets_complete(row, *, private=False):
@@ -209,32 +219,39 @@ def verify_manifest(m, repo, rev, target):
     return m
 
 
+def release_rows(endpoint, scratch, gh, token):
+    listing = scratch / "releases.json"
+    if gh:
+        private_fetch(gh, endpoint, 16 << 20, listing, token=token)
+    else:
+        fetch(f"https://api.github.com/{endpoint}", 16 << 20, listing)
+    return read(listing)
+
+
+def published(row, prefix):
+    if not isinstance(row, dict) or row.get("draft") or row.get("prerelease"):
+        return False
+    tag = row.get("tag_name")
+    return (
+        isinstance(tag, str)
+        and tag.startswith(prefix)
+        and re.fullmatch("[a-f0-9]{40}", tag[len(prefix) :])
+    )
+
+
 def latest(repo, target, scratch, gh, *, token=None):
     require(is_stable(target), "Custom frontend releases require a stable version")
     # GitHub does not list releases newest first, so compare creation times.
     prefix = f"frontend-v{target}-"
-    listing = scratch / "releases.json"
     found = []
     incomplete = []
     for page in range(1, 11):
         endpoint = f"repos/{repo}/releases?per_page=100&page={page}"
-        if gh:
-            private_fetch(gh, endpoint, 16 << 20, listing, token=token)
-        else:
-            fetch(f"https://api.github.com/{endpoint}", 16 << 20, listing)
-        rows = read(listing)
+        rows = release_rows(endpoint, scratch, gh, token)
         require(isinstance(rows, list), "Invalid release listing")
         for row in rows:
-            if not isinstance(row, dict):
-                continue
-            tag = row.get("tag_name")
-            if (
-                not row.get("draft")
-                and not row.get("prerelease")
-                and isinstance(tag, str)
-                and tag.startswith(prefix)
-                and re.fullmatch("[a-f0-9]{40}", tag[len(prefix) :])
-            ):
+            if published(row, prefix):
+                tag = row["tag_name"]
                 entry = (str(row.get("created_at") or ""), tag[len(prefix) :], row)
                 if release_assets_complete(row, private=bool(gh)):
                     found.append(entry)
@@ -521,14 +538,32 @@ def unpack(archive, dist):
                     shutil.copyfileobj(src, out)
 
 
+def qualified_key(release):
+    return hashlib.sha256(release.encode()).hexdigest()
+
+
 def release_key(repo, target, rev):
-    return hashlib.sha256(f"{repo}/frontend-v{target}-{rev}".encode()).hexdigest()
+    return qualified_key(f"{repo}/frontend-v{target}-{rev}")
 
 
-def download(root, repo, target, gh=None, *, token=None):
+def download(root, repo, target, gh=None, *, token=None, revision=None, cache_lock=contextlib.nullcontext):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         scratch = Path(tmp)
-        rev, release = latest(repo, target, scratch, gh, token=token)
+        if revision is None:
+            rev, release = latest(repo, target, scratch, gh, token=token)
+        else:
+            rev = revision
+            prefix = f"frontend-v{target}-"
+            endpoint = f"repos/{repo}/releases/tags/{prefix}{rev}"
+            release = release_rows(endpoint, scratch, gh, token)
+            if isinstance(release, dict) and release.get("draft"):
+                raise ReleaseNotPublishedError("Release is still a draft")
+            require(
+                published(release, prefix) and release["tag_name"] == prefix + rev,
+                "Expected the requested published release",
+            )
+            if not release_assets_complete(release, private=bool(gh)):
+                raise IncompleteReleaseAssetsError("Release assets are not ready")
         tag = f"frontend-v{target}-{rev}"
         key = release_key(repo, target, rev)
         tree = root / ("release-" + key)
@@ -555,10 +590,11 @@ def download(root, repo, target, gh=None, *, token=None):
             unpack(archive, dist)
             validate(dist, target)
             require(digest(dist) == m["digest"], "Invalid frontend digest")
-            if tree.exists() or tree.is_symlink():
-                exchange(scratch / "tree", tree)
-            else:
-                (scratch / "tree").rename(tree)
+            with cache_lock():
+                if tree.exists() or tree.is_symlink():
+                    exchange(scratch / "tree", tree)
+                else:
+                    (scratch / "tree").rename(tree)
         return dict(
             distribution=repo,
             target=target,
@@ -570,6 +606,24 @@ def download(root, repo, target, gh=None, *, token=None):
             digest=m["digest"],
             recipe=RECIPE,
         )
+
+
+def verify(job):
+    dist = Path(job["tree"]) / "apps/web/dist"
+    validate(dist, job["target"])
+    require(digest(dist) == job["digest"], "Downloaded files changed")
+
+
+def intact(install, marker):
+    record = read(install.root / (marker["generation"] + ".json"))
+    return digest(install.live) == record["published"]
+
+
+def active(install, key):
+    marker = install.live_marker()
+    if marker.get("key") == key and intact(install, marker):
+        return marker
+    return None
 
 
 def step(install, phase, req, guard):
@@ -609,22 +663,13 @@ def step(install, phase, req, guard):
     index = phases.index(phase)
     require(state["done"][:index] == phases[:index], "Missing release phase")
     if phase in ("verify", "activate"):
-        dist = Path(job["tree"]) / "apps/web/dist"
-        validate(dist, target)
-        require(digest(dist) == job["digest"], "Downloaded files changed")
+        verify(job)
         guard()
         if req["action"] == "activate" and pin.exists():
             require(read(pin) == job, "Prepared release changed")
         if phase == "activate":
             require(req["action"] == "activate", "Invalid activation")
-            marker = install.live_marker()
-            if (
-                marker.get("key") == job["key"]
-                and digest(install.live)
-                == read(root / (marker["generation"] + ".json"))["published"]
-            ):
-                return marker
-            return install.publish(job, guard)
+            return active(install, job["key"]) or install.publish(job, guard)
         if req["action"] == "prepare":
             require(read(intent) == req["id"], "Newer preparation started")
             save(pin, job)

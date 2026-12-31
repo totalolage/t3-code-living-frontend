@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -354,9 +355,8 @@ def matches_origin(remote, repo):
 
 
 def install(project, state, health_timeout=120):
-    from distribution import release_key
+    import transaction
 
-    # The starter's own refusal is hidden below, and only comes after the wait.
     install_owner()
     config = read(state / "config.json")
     require(config.get("distribution"), "Select a desktop release subscription")
@@ -372,62 +372,17 @@ def install(project, state, health_timeout=120):
     print(f"Waiting for Frontend releases at {commit} for v{version}", flush=True)
     wait_for_release(repo, commit, version)
     require(committed(project) == commit, "HEAD changed while waiting")
-    key = release_key(repo, version, commit)
-
-    def stop(code, message):
-        print(message, file=sys.stderr)
-        raise SystemExit(code)
-
-    def active():
-        try:
-            marker = read(state / "live/frontend.json")
-        except FileNotFoundError:
-            return None
-        except (OSError, ValueError):
-            stop(4, "Cannot read the active release")
-        generation = marker.get("generation") if isinstance(marker, dict) else None
-        if not isinstance(generation, str) or not re.fullmatch(
-            "[0-9a-f]{32}", generation
-        ):
-            stop(4, "Invalid active release")
-        return marker
-
-    before = active()
-    # Starter diagnostics can contain the desktop hook. Never forward either stream.
-    try:
-        result = subprocess.run(
-            [sys.executable, project / "starter.py", state, "publish"],
-            env=dict(os.environ, FRONTEND_INSTALL_KEY=key),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=600,
-        )
-    except subprocess.TimeoutExpired:
-        result = None
-    except OSError:
-        stop(1, "Cannot start publication")
-    marker = active()
-    if result is None:
-        stop(4, "Publish timed out. Check the active release.")
-    if marker == before:
-        stop(1, "Nothing published. The active release is unchanged.")
-    if (
-        result.returncode
-        or not marker
-        or marker.get("key") != key
-        or (before and before["generation"] == marker["generation"])
-    ):
-        stop(4, "Active release changed unexpectedly. Check the desktop.")
-    generation = marker["generation"]
-    print("Active generation:", generation, flush=True)
-    deadline = time.monotonic() + health_timeout
-    while True:
-        healthy = (state / ("healthy-" + generation)).is_file()
-        if active() != marker:
-            stop(4, "Active generation changed")
-        if healthy:
-            print("Healthy marker confirmed")
-            return
-        if time.monotonic() >= deadline:
-            stop(3, "Published, but the healthy marker did not appear before timeout")
-        time.sleep(1)
+    name = uuid.uuid4().hex
+    tag = f"frontend-v{version}-{commit}"
+    print(f"Release: {tag}  Request: {name}", flush=True)
+    data, code = transaction.install(state, tag, name, health_timeout)
+    if data["now"]:
+        print("Active generation:", data["now"], flush=True)
+    if code in (0, 3) and not data["candidate"]:
+        print("Nothing published. The active release is unchanged.", file=sys.stderr)
+        raise SystemExit(1)
+    if code == 0:
+        print("Healthy marker confirmed")
+        return
+    print("Installation:", "replaced" if data["replaced"] else data["outcome"], file=sys.stderr)
+    raise SystemExit(code if code in (1, 3) else 4)

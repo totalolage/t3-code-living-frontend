@@ -221,62 +221,39 @@ if "browser" in sys.argv:
             with self.assertRaisesRegex(ValueError, "Timed out"):
                 release.wait_for_release(repo, self.commit, self.version, timeout=0)
 
-    def test_install_checks_generation_and_suppresses_starter_output(self):
-        Path("frontend.yaml").write_text("extends: null\npatches: []\n")
+    def test_install_waits_then_uses_the_named_transaction(self):
         state = self.root / "state"
-        (state / "live").mkdir(parents=True)
+        state.mkdir()
         (self.root / "userdata").mkdir()
-        st.save(
-            state / "config.json",
-            dict(distribution="owner/project", home=str(self.root)),
-        )
-        st.save(
-            self.root / "userdata/server-runtime.json", dict(serverVersion=self.version)
-        )
-        Path("starter.py").write_text("""import json, os, sys
-from pathlib import Path
-assert sys.argv[2:] == ["publish"]
-print("private output")
-print("private diagnostic", file=sys.stderr)
-assert os.environ["GH_TOKEN"] == "example"
-assert os.environ["FRONTEND_INSTALL_BY"] == "run-1"
-root = Path(sys.argv[1])
-mode = (root / "mode").read_text()
-if mode in ("unchanged", "failed"):
-    sys.exit(int(mode == "failed"))
-gen = ("d" if mode == "healthy" else "e") * 32
-marker = dict(generation=gen, key=os.environ["FRONTEND_INSTALL_KEY"])
-(root / "live/frontend.json").write_text(json.dumps(marker))
-if mode == "healthy":
-    (root / ("healthy-" + gen)).touch()
-sys.exit(int(mode == "changed then failed"))
-""")
+        st.save(state / "config.json", dict(distribution="owner/project", home=str(self.root)))
+        st.save(self.root / "userdata/server-runtime.json", dict(serverVersion=self.version))
         with (
-            patch.dict(os.environ, GH_TOKEN="example", FRONTEND_INSTALL_BY="run-1"),
             patch.object(release, "wait_for_release") as wait,
-            patch.object(
-                release, "git", return_value="git@github.com:owner/project.git"
-            ),
+            patch.object(release, "git", return_value="git@github.com:owner/project.git"),
             patch.object(release, "committed", return_value=self.commit),
             patch.object(sys, "argv", ["tool", "install", "--wait", str(state)]),
+            patch("transaction.install") as install,
             redirect_stdout(io.StringIO()) as out,
-            redirect_stderr(io.StringIO()) as err,
+            redirect_stderr(io.StringIO()),
         ):
-            mode = state / "mode"
-            mode.write_text("healthy")
+            receipt = dict(now="opaque", candidate="opaque", outcome="live", replaced=False)
+            install.return_value = receipt, 0
             author.main()
             wait.assert_called_once_with("owner/project", self.commit, self.version)
-            self.assertIn("d" * 32, out.getvalue())
+            root, tag, name, timeout = install.call_args.args
+            self.assertEqual((root, tag, timeout), (state, f"frontend-v{self.version}-{self.commit}", 120))
+            self.assertIn(name, out.getvalue())
+            self.assertIn("opaque", out.getvalue())
             self.assertIn("Healthy marker confirmed", out.getvalue())
-            for action, code in (
-                ("unchanged", 1),
-                ("failed", 1),
-                ("changed then failed", 4),
-            ):
-                mode.write_text(action)
+            for code in (1, 3, 4, 5, 6, 7):
+                install.return_value = receipt, code
                 with self.assertRaises(SystemExit) as stopped:
                     author.main()
-                self.assertEqual(stopped.exception.code, code)
+                self.assertEqual(stopped.exception.code, min(code, 4))
+            install.return_value = receipt | dict(candidate=None), 0
+            with self.assertRaises(SystemExit) as stopped:
+                author.main()
+            self.assertEqual(stopped.exception.code, 1)
             wait.reset_mock()
             with (
                 patch.dict(os.environ, FRONTEND_INSTALL_BY="not valid"),
@@ -284,19 +261,6 @@ sys.exit(int(mode == "changed then failed"))
             ):
                 release.install(self.root, state)
             wait.assert_not_called()
-            (state / "live/frontend.json").unlink()
-            mode.write_text("unconfirmed")
-            with self.assertRaises(SystemExit) as stopped:
-                release.install(self.root, state, health_timeout=0)
-            self.assertEqual(stopped.exception.code, 3)
-            with (
-                patch.object(
-                    subprocess,
-                    "run",
-                    side_effect=subprocess.TimeoutExpired("publish", 600),
-                ),
-                self.assertRaises(SystemExit) as stopped,
-            ):
-                author.main()
-            self.assertEqual(stopped.exception.code, 4)
-            self.assertNotIn("private", out.getvalue() + err.getvalue())
+            with patch.object(release, "git", return_value="other"):
+                with self.assertRaisesRegex(ValueError, "origin"):
+                    release.install(self.root, state)

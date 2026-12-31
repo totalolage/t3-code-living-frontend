@@ -5,6 +5,7 @@ distribution.py
 layers.py
 parent_ci.py
 starter.py
+transaction.py
 update_replay.py
 toolkit.py
 workflow.ts
@@ -16,6 +17,7 @@ test_layers.py
 test_release.py
 test_parent_ci.py
 test_starter.py
+test_transaction.py
 test_cascade.py
 LAYERS.md
 PARENTS.md

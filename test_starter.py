@@ -334,6 +334,7 @@ chmod +x node_modules/.bin/vp
         return st.read(self.root / (generation + ".json"))
 
     def test_owner_is_recorded_only_for_the_installation_it_names(self):
+        self.enterContext(patch.object(st.Installation, "find_hook", return_value=None))
         owner = "run-0123"
         self.assertNotIn("by", self.record())
         with patch.dict(os.environ, FRONTEND_INSTALL_BY=owner):

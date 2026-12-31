@@ -137,6 +137,8 @@ function renderer({
     crypto,
     URL,
     AbortSignal,
+    DOMException,
+    Response,
     localStorage: storage,
     sessionStorage: storage,
     navigator: {
@@ -187,7 +189,7 @@ function renderer({
           : { replaceChildren() {} },
       createElement: makeElement,
     },
-    location: { reload() { reloads++; } },
+    location: { origin: "https://ui.invalid", href: "https://ui.invalid/", reload() { reloads++; } },
     fetch: async (url, options) => {
       assert.equal(options.credentials, "omit");
       assert.equal(options.redirect, "error");
@@ -297,7 +299,7 @@ function renderer({
     'const rpc=(()=>{' +
       load("forkRun") +
       ';return {verifyRun,verifyProbeRun,connected,subscribeConnected}})();' +
-      load("fork"),
+      load("forkStartup") + load("fork"),
     context,
   );
 
@@ -347,6 +349,46 @@ function renderer({
 
   return api;
 }
+
+test("a local import failure only requests a guarded digest comparison", async () => {
+  const ui = renderer();
+  await ui.context.beforeMain();
+  await vm.runInContext(
+    'startupFailed(new TypeError("Failed to fetch dynamically imported module: /assets/main.js"))',
+    ui.context,
+  );
+  assert.equal(ui.posts.length, 1);
+  assert.equal(ui.posts[0].action, "failed");
+  assert.equal(ui.posts[0].verifyOnly, true);
+});
+
+test("the bootstrap can report an exception while evaluating the main module", async () => {
+  const ui = renderer({ hook: null, files: {
+    "/frontend-hook.json": { host: "here", path: "/api/hooks/wf-frontend-v1.update/fixture" },
+  } });
+  await ui.context.beforeMain();
+  await ui.context.startupFailed(new Error("entry failed"));
+  assert.equal(ui.posts.length, 1);
+  const { id, ...body } = ui.posts[0];
+  assert.ok(id);
+  assert.deepEqual(body, { action: "failed", generation: "old", target: "1.0.0", host: "here" });
+  assert.doesNotMatch(JSON.stringify(ui.dialogs), /hooks/);
+  assert.equal(ui.storage.getItem("frontend-v1here"), null);
+  const wrong = renderer({ host: "other" });
+  await wrong.context.beforeMain();
+  await wrong.context.startupFailed(new Error("entry failed"));
+  assert.deepEqual(wrong.hookCalls, []);
+});
+
+test("mount disarms failure reporting before connection or health delivery", async () => {
+  const ui = renderer();
+  await ui.context.beforeMain();
+  const health = ui.context.mounted();
+  await ui.context.startupFailed(new Error("too late"));
+  await health;
+  assert.ok(ui.posts.some(({ action }) => action === "healthy"));
+  assert.ok(!ui.posts.some(({ action }) => action === "failed"));
+});
 
 test("matching bootstrap stays local", async () => {
   const { context, posts } = renderer();

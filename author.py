@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -235,10 +236,13 @@ def main():
             command.add_argument("--version", required=action == "rebase")
         if action == "test":
             command.add_argument("--browser", nargs="+", action="extend", default=[])
-    sub.add_parser("install").add_argument(
-        "--wait", type=Path, required=True, metavar="STATE_DIR"
-    )
+    install = sub.add_parser("install")
+    install.add_argument("--wait", type=Path, required=True, metavar="STATE_DIR")
+    install.add_argument("--release", metavar="TAG")
+    install.add_argument("--request", metavar="NAME")
     args = parser.parse_args()
+    if args.action == "install" and (args.release is None) != (args.request is None):
+        parser.error("--release and --request must be supplied together")
     project = Path.cwd()
     if args.action == "init":
         init(args.destination.resolve(), args.extends)
@@ -261,7 +265,16 @@ def main():
 
         try:
             if args.action == "install":
-                release.install(project, args.wait.expanduser().resolve())
+                state = args.wait.expanduser().resolve()
+                if args.request is not None:
+                    import transaction
+
+                    result, code = transaction.install(state, args.release, args.request)
+                    print(json.dumps(result))
+                    if code:
+                        raise SystemExit(code)
+                    return
+                release.install(project, state)
                 return
             parents = layers.local_parents(args.parent)
             if args.action == "rebase":

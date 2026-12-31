@@ -100,9 +100,9 @@ release in.
    subscription, run `./t3-frontend install --wait STATE_DIR` from the clean
    clone at origin/main. Supply the subscription directory containing
    `config.json`. It waits up to an hour for the run and release for the
-   desktop version, invokes the starter and reports the active generation.
-   Look for its healthy marker within two minutes. GitHub CLI uses its active
-   account or `GH_TOKEN` for this command.
+   desktop version, then prints a tag and request name and runs the same
+   installation described below. GitHub CLI uses its active account or
+   `GH_TOKEN` for this command.
 
 For a local rehearsal, repeat `--parent OWNER/REPO=PATH` for any ancestors.
 Each path must be a clean checkout. Other parents still come from GitHub.
@@ -114,21 +114,86 @@ Each path must be a clean checkout. Other parents still come from GitHub.
 - For each failed unit or browser suite, `result.json` lists failed tests
   and files under `failures`, or an `error` if the Vitest report is unavailable.
 
-`install --wait STATE_DIR` compares `live/frontend.json` before and after publication.
+## Install a specific release
 
-| Exit | Result |
+Use the tag of a published stable release from the configured subscription.
+Supply the full packaging commit and a name you can reuse if interrupted.
+
+```sh
+./t3-frontend install --wait "$STATE_DIR" --release "frontend-v$VERSION-$FULLSHA" --request "$NAME"
+```
+
+This form does no Git checkout checks or edits. It looks up the literal tag
+without waiting for a release job or consuming a prepared desktop update.
+Set `FRONTEND_INSTALL_BY` to 1–64 letters, digits or hyphens to identify the
+installer. Keep the same state directory, subscription, tag, name and optional
+owner across retries, even from a new process. A changed binding returns
+`refused` on stdout and leaves the saved request alone.
+
+Read the single JSON object on stdout or read
+`STATE_DIR/requests/<encoded NAME>.json` directly without locking. Percent-encode
+each UTF-8 byte except lowercase ASCII letters, digits, hyphens and underscores
+using uppercase hex. The file is atomically replaced and retained for replay.
+It can lag an exchange. A missing file or exit code alone proves nothing about
+publication. An example with abbreviated identifiers follows.
+
+```json
+{"request":"job-7","release":"OWNER/REPO/frontend-v1.2.3-abc","by":"runner","before":"A","candidate":"B","restore":null,"now":"B","outcome":"unconfirmed","replaced":false}
+```
+
+Generation IDs are opaque. `before` is the starting generation, `candidate`
+and `restore` are reserved before each exchange and `now` is the last observed
+generation. Null means unavailable or unallocated. An intact release already
+active is observed with no candidate and is never claimed or restored. A new
+candidate records the optional owner in `STATE_DIR/GENERATION.json`. Restores
+get fresh IDs without that ownership.
+
+| Named exit | Result and action |
 | --- | --- |
-| 0 | The new generation is active and confirmed healthy. |
-| 1 | Nothing published. The command stopped before publication or the live version is unchanged. |
-| 3 | Published, but the healthy marker did not appear in time. |
-| 4 | Outcome unknown. Check the desktop after a timeout, unexpected change or unreadable marker. |
+| 0 | `live` means confirmed healthy. |
+| 1 | `refused` means correct the request and use a new name. |
+| 2 | Correct the command syntax. |
+| 3 | `unconfirmed` means no decisive report. Read again or resume. |
+| 4 | Inspect `broken` after proven failure without a safe restore. For unreadable or unwritable state, repair it and retry the same name. |
+| 5 | Retry the same name after contention, a temporary download failure or missing runtime. A competing call returns the saved snapshot or a new `busy` receipt. |
+| 6 | `restored` means a verified copy of the exact predecessor is active. Its health is unknown. |
+| 7 | Stop when `replaced` is true. It stays true and takes precedence over the retained outcome. |
 
-Automation that may roll back its own installation can set `FRONTEND_INSTALL_BY`
-to 1 to 64 letters, digits or hyphens. The value is kept as `by` in
-`STATE_DIR/GENERATION.json`, written before the build goes live. `GENERATION` is
-the one in `live/frontend.json`. Without the variable the field is absent. A
-rollback creates a new generation without it. An installer older than this
-option ignores the variable, so treat a missing `by` as somebody else's build.
+A missing tag, draft, incomplete upload, missing asset, rate limit or temporary
+connection failure leaves the request running. Retry with the same name.
+Explicit authentication or permission failures require correcting access.
+The helper treats an ambiguous GitHub CLI download failure as retryable.
+
+Only the health wait has a two-minute budget. Closed windows, sleep, failed
+requests, lost connections and elapsed time never trigger a restore. A late
+health report can still confirm the build. A guarded digest mismatch or a
+fatal exception before mount records failure. A failed asset load requests
+a digest comparison only. Matching files leave the request unconfirmed. The waiting installer or
+the next same-name call restores the exact predecessor if safe, even if it
+had no health marker. With no predecessor the result is `broken`. The first
+decisive report wins. Manual `rollback` still selects a compatible healthy
+backup. An older writer or health handler may leave a stale receipt. Retry
+the original request to reconcile it.
+
+The bare `install --wait STATE_DIR` wrapper retains its checkout and release
+checks and prints a human-readable result. Its exits are 0 for confirmed, 1
+for refusal or an unchanged active release, 3 for an unconfirmed publication
+and 4 for other outcomes,
+including contention, restoration and replacement.
+
+### Update the installed workflow
+
+Update the helper clone, then rerun the original setup command with the
+same interpreter, clone, state directory and workflow directory.
+
+```sh
+python3 starter.py "$STATE_DIR" workflow "$PROFILE/workflows"
+```
+
+This refreshes the previous generated `frontend-v1.ts` in place. If it has
+local edits, merge the new `failed` phase manually. An old workflow rejects
+that action and an old build never sends it. Existing health reporting still
+works. Without a decisive report the install remains unconfirmed.
 
 ## Move the editing base
 

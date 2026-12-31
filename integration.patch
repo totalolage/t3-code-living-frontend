@@ -1,18 +1,20 @@
 diff --git a/apps/web/src/bootstrap.ts b/apps/web/src/bootstrap.ts
-index bb68a57a871cb9b34d386be83ef4d411b9ed5352..54a5b5fabcf8f879f6486b4cdc27db50645cc11e 100644
+index bb68a57a871cb9b34d386be83ef4d411b9ed5352..75db3a452a9f69b2ccf3f2db161e64d7c3b02f4a 100644
 --- a/apps/web/src/bootstrap.ts
 +++ b/apps/web/src/bootstrap.ts
-@@ -11,7 +11,9 @@ for (const name of ["dispose", "asyncDispose"] as const) {
+@@ -11,8 +11,10 @@ for (const name of ["dispose", "asyncDispose"] as const) {
  }
  
  // Shared dev chunks need the React refresh preamble first. Catch failures before React mounts.
 -export const boot = import("./main")
-+import { beforeMain } from "./fork";
+-  .then(({ startup }) => startup)
++import { beforeMain, startupFailed } from "./fork";
++import { startMain } from "./forkStartup";
 +export const boot = beforeMain()
-+  .then(() => import("./main"))
-   .then(({ startup }) => startup)
++  .then(() => startMain(() => import("./main"), startupFailed))
    .catch((error: unknown) => {
      if (!chunkLoadState.reloadScheduled) showBootError(error);
+   });
 diff --git a/apps/web/src/components/desktop/SnapShotCoordinator.tsx b/apps/web/src/components/desktop/SnapShotCoordinator.tsx
 index 661d8fe3204f61adca9438ad357e24484019fa71..0e65e6337670f8d87b0f3e789041ea64d8bceaaf 100644
 --- a/apps/web/src/components/desktop/SnapShotCoordinator.tsx
@@ -648,7 +650,7 @@ index 8a566402e191fa877b7d887b19e2a60a310b91b4..5bed9ee7cc1c6bf3838cb8c139200115
    const command = element("code", { textContent: FALLBACK_TRIAGE_COMMAND });
    const copyCommand = element("button", {
 diff --git a/apps/web/src/main.tsx b/apps/web/src/main.tsx
-index 21a4ca668d954908af26b87e224e9f2efc891511..e0c704f73918e3402c3edf59f5024b029834111f 100644
+index 21a4ca668d954908af26b87e224e9f2efc891511..8dd167dc9581a188526d23e46f2bdd04c85d24cc 100644
 --- a/apps/web/src/main.tsx
 +++ b/apps/web/src/main.tsx
 @@ -21,6 +21,14 @@ const router = startAppServices();
@@ -658,7 +660,7 @@ index 21a4ca668d954908af26b87e224e9f2efc891511..e0c704f73918e3402c3edf59f5024b02
 +import { mounted } from "./fork";
 +function FrontendHealth() {
 +  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Notify the local workflow only after React commits the root.
-+  React.useEffect(() => {
++  React.useLayoutEffect(() => {
 +    void mounted().catch(() => undefined);
 +  }, []);
 +  return null;

@@ -8,6 +8,7 @@ const phases = {
   prepare: ["resolve", "rebase", "check", "build", "verify"],
   activate: ["resolve", "rebase", "check", "build", "verify", "activate"],
   healthy: ["healthy"],
+  failed: ["failed"],
 };
 
 export default T3.workflow(

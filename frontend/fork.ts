@@ -1,4 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- Custom frontend bootstrap and readiness diagnostics run before and outside i18n catalogs. */
+import { watchStartup } from "./forkStartup";
+
 const version = import.meta.env.APP_VERSION;
 const key = "frontend-v1";
 const recovery = "Retry or use View → Restore Bundled Frontend.";
@@ -173,7 +175,7 @@ function readHookPath(host: string): string | null {
 }
 
 // The installer leaves the hook beside this page. The desktop serves it only to its own origin.
-async function adoptHookPath(host: string): Promise<string | null> {
+async function adoptHookPath(host: string, remember = true): Promise<string | null> {
   const saved = (await fetch("/frontend-hook.json", {
     ...network,
     signal: AbortSignal.timeout(5000),
@@ -183,12 +185,12 @@ async function adoptHookPath(host: string): Promise<string | null> {
   if (saved?.host !== host || typeof saved.path !== "string" || !HOOK_PATH_RE.test(saved.path)) {
     return null;
   }
-  localStorage.setItem(key + host, saved.path);
+  if (remember) localStorage.setItem(key + host, saved.path);
   return saved.path;
 }
 
-async function resolveHookPath(host: string): Promise<string | null> {
-  return readHookPath(host) ?? (await adoptHookPath(host));
+async function resolveHookPath(host: string, remember = true): Promise<string | null> {
+  return readHookPath(host) ?? (await adoptHookPath(host, remember));
 }
 
 async function readFailureReason(id: string): Promise<string | null> {
@@ -635,9 +637,13 @@ async function verifiedOrigin(host: string, coldStart: boolean) {
   );
 }
 
-async function request(action: "probe" | "prepare" | "activate" | "healthy", target: string) {
+async function request(
+  action: "probe" | "prepare" | "activate" | "healthy" | "failed",
+  target: string,
+  verifyOnly = false,
+) {
   const { generation, host } = identity();
-  const path = await resolveHookPath(host);
+  const path = await resolveHookPath(host, action !== "failed");
   if (!path)
     throw makeFrontendError(
       "Frontend workflow hook is not configured. Open Settings → App (or press Ctrl+Alt+U) to configure it.",
@@ -646,23 +652,29 @@ async function request(action: "probe" | "prepare" | "activate" | "healthy", tar
     );
   const origin = await verifiedOrigin(host, action === "activate");
   const attempt = [key, generation, action, target].join("/");
-  // Every restart intent and availability probe requires a fresh request ID.
-  const previous =
-    action === "prepare" || action === "probe" ? null : localStorage.getItem(attempt);
+  const resumable = action === "activate" || action === "healthy";
+  const previous = resumable ? localStorage.getItem(attempt) : null;
   // oxlint-disable-next-line effecttsgo/crypto-random-uuid -- Bootstrap runs before the app runtime exists.
   const id = previous ?? crypto.randomUUID();
-  if (action !== "prepare" && action !== "probe") localStorage.setItem(attempt, id);
+  if (resumable) localStorage.setItem(attempt, id);
   const deliver = (hookPath: string) =>
     fetch(origin + hookPath, {
       ...network,
       method: "POST",
-      body: JSON.stringify({ id, action, target, generation, host }),
+      body: JSON.stringify({
+        id,
+        action,
+        target,
+        generation,
+        host,
+        ...(verifyOnly && { verifyOnly }),
+      }),
       signal: AbortSignal.timeout(15000),
     }).catch(() => null);
   let response = await deliver(path);
   if (response && [401, 403, 404].includes(response.status)) {
     // A refused hook started nothing, so a newer one from the installer is safe to try once.
-    const newer = await adoptHookPath(host);
+    const newer = await adoptHookPath(host, action !== "failed");
     if (newer && newer !== path) response = await deliver(newer);
   }
   if (!response || [408, 502, 503, 504].includes(response.status)) {
@@ -1239,6 +1251,12 @@ export function startReadinessMonitor(): () => void {
   return monitorStop;
 }
 
+let startup: ReturnType<typeof watchStartup> | undefined;
+
+export function startupFailed(error: unknown) {
+  return startup?.failed(error);
+}
+
 export async function beforeMain() {
   const bridge = installed();
   if (!bridge) return;
@@ -1262,7 +1280,10 @@ export async function beforeMain() {
   };
   try {
     const { currentVersion } = await bridge.getUpdateState();
-    if (currentVersion === version) return;
+    if (currentVersion === version) {
+      startup = watchStartup(window, (verifyOnly) => request("failed", version, verifyOnly));
+      return;
+    }
     failedTarget = currentVersion;
     document.getElementById("boot-shell")?.replaceChildren(panel);
     message.textContent = "Waiting for the local server… " + recovery;
@@ -1330,6 +1351,7 @@ export async function beforeMain() {
 
 let didMount = false;
 export async function mounted() {
+  startup?.stop();
   didMount = true;
   if (!installed()) return;
   startReadinessMonitor();
