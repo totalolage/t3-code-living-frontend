@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,68 @@ def committed(project):
     return git(project, "rev-parse", "HEAD")
 
 
+DAY = 24 * 60 * 60
+
+
+def last_used(run, trees):
+    paths = [run, *run.iterdir()]
+    for tree in trees:
+        paths.append(Path(git(tree, "rev-parse", "--path-format=absolute", "--git-path", "index")))
+        changed = git(tree, "ls-files", "-z", "--modified", "--others", "--exclude-standard")
+        paths += [tree / name for name in changed.split("\0") if name]
+    return max(path.lstat().st_mtime for path in paths if os.path.lexists(path))
+
+
+def untouched(run, trees):
+    """Whether every tree still is what the tool made, so the same commit can make it again."""
+    source = run / "source"
+    made = git(source, "for-each-ref", "--format=%(objectname)", "refs/frontend/candidates")
+    known = {*made.splitlines(), read(run / "baseline.json")["tip"]}
+    return not git(source, "stash", "list") and all(
+        git(tree, "rev-parse", "HEAD") in known
+        and not git(tree, "status", "--porcelain", "--untracked-files=all")
+        for tree in trees
+    )
+
+
+def discard(path, parent):
+    # Renamed first, so an interrupted removal is finished by the next run.
+    old = parent / ("old-" + uuid.uuid4().hex)
+    path.rename(old)
+    shutil.rmtree(old)
+
+
+def tidy(project):
+    """Free the space of this checkout's copies that have not been used for a day.
+
+    A replay nobody edited goes. Edited replays and earlier editing checkouts only lose their
+    installed packages, which `vp i` restores. The current editing checkout and logs stay.
+    """
+    current = workspace(project)
+    parent = current.parent
+    if not parent.is_dir():
+        return
+    for run in sorted(parent.iterdir()):
+        try:
+            if run.name.startswith("old-"):
+                shutil.rmtree(run)
+                continue
+            if run == current or not (run / "source/.git").exists():
+                continue
+            trees = [run / "source", *run.glob("work-*")]
+            if time.time() - last_used(run, trees) < DAY:
+                continue
+            if run.name.startswith("replay-") and untouched(run, trees):
+                discard(run, parent)
+                continue
+            for tree in trees:
+                packages = tree / "node_modules"
+                if packages.is_dir() and not packages.is_symlink():
+                    discard(packages, parent)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            print(f"Could not tidy {run}: {error}", file=sys.stderr)
+
+
 def replay(project, version, parents=None):
     commit = committed(project)
     target = (
@@ -58,6 +121,7 @@ def replay(project, version, parents=None):
         target = ci.latest_stable() if local else ci.pr_target()
     parent = workspace(project).parent
     parent.mkdir(parents=True, exist_ok=True)
+    tidy(project)
     run = Path(tempfile.mkdtemp(prefix="replay-", dir=parent))
     app = installation(run)
     app.local_parents = parents
@@ -180,6 +244,7 @@ def editing_checkout(project, version, parents=None):
     if version is not None and ci.stable_version(version) != target:
         return replay(project, version, parents)
     require(app.snapshot()["tip"] == baseline["tip"], "Capture and commit source edits first")
+    tidy(project)
     run = Path(tempfile.mkdtemp(prefix="test-", dir=app.root.parent))
     tree = git(app.repo, "rev-parse", "HEAD^{tree}")
     print(f"v{target} tree {tree}", file=sys.stderr)

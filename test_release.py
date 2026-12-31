@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -71,6 +72,75 @@ class Release(unittest.TestCase):
             self.assertNotEqual(first, second)
         for name in ("candidate", "output"):
             self.assertTrue((Path(name) / "keep").exists())
+
+    def test_tidy_removes_only_unused_copies_nobody_edited(self):
+        home = self.root / "copies"
+        current = home / "current"
+
+        def git(tree, *args):
+            return release.git(tree, "-c", "user.name=T", "-c", "user.email=t@example.invalid", *args)
+
+        def copy(name, age=2, edit=lambda source, work: None, packages=True):
+            run = home / name
+            source = run / "source"
+            source.mkdir(parents=True)
+            git(source, "init", "-q")
+            (source / ".gitignore").write_text("node_modules/\n")
+            (source / "file").touch()
+            git(source, "add", ".")
+            git(source, "commit", "-qm", "Start")
+            tip = git(source, "rev-parse", "HEAD")
+            st.save(run / "baseline.json", dict(tip=tip))
+            work = run / ("work-" + "a" * 32)
+            git(source, "worktree", "add", "-q", "--detach", str(work), tip)
+            git(work, "commit", "-q", "--allow-empty", "-m", "Rebased")
+            git(source, "update-ref", "refs/frontend/candidates/key", git(work, "rev-parse", "HEAD"))
+            for tree in (source, work) if packages else ():
+                (tree / "node_modules").mkdir()
+            edit(source, work)
+            when = time.time() - age * release.DAY
+            for path in [*run.rglob("*"), run]:
+                os.utime(path, (when, when), follow_symlinks=False)
+            return run
+
+        def commit(source, work):
+            git(work, "commit", "-q", "--allow-empty", "-m", "By hand")
+
+        def stash(source, work):
+            (source / "file").write_text("edit")
+            git(source, "stash")
+
+        copy("current")
+        copy("replay-done")
+        copy("replay-recent", age=0.5)
+        edited = [
+            copy("replay-changed", edit=lambda source, work: (work / "file").write_text("edit")),
+            copy("replay-staged", edit=lambda source, work: (
+                (source / "new").touch(), git(source, "add", "new"))),
+            copy("replay-untracked", edit=lambda source, work: (work / "new").touch()),
+            copy("replay-committed", edit=commit),
+            copy("replay-stashed", edit=stash),
+            copy("b" * 64),
+        ]
+        later = copy("replay-edited-later", edit=lambda source, work: (work / "file").write_text("x"))
+        os.utime(later / ("work-" + "a" * 32) / "file")
+        (home / "test-logs").mkdir()
+        (home / "old-interrupted/part").mkdir(parents=True)
+        (home / "replay-broken/source/.git").mkdir(parents=True)
+        os.utime(home / "replay-broken", (0, 0))
+        with patch.object(release, "workspace", return_value=current), redirect_stderr(io.StringIO()):
+            release.tidy(self.root)
+        self.assertEqual(
+            {path.name for path in home.iterdir()},
+            {"current", "replay-recent", "replay-edited-later", "test-logs", "replay-broken"}
+            | {run.name for run in edited},
+        )
+        for run in edited:
+            self.assertFalse(list(run.glob("*/node_modules")), run.name)
+            self.assertTrue((run / "source/file").exists())
+        self.assertEqual((home / "replay-changed" / ("work-" + "a" * 32) / "file").read_text(), "edit")
+        for name in ("current", "replay-recent", "replay-edited-later"):
+            self.assertEqual(len(list((home / name).glob("*/node_modules"))), 2, name)
 
     def test_replay_refuses_inputs_git_status_hides(self):
         Path("frontend").mkdir()
