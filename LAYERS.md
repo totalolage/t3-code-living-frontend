@@ -80,9 +80,10 @@ release in.
    `frontend.validation.json` when it matches the lock, otherwise the latest
    eligible stable release. Each replay prints a fresh source path.
    Earlier ones stay for inspection until they have not been used for a day.
-   The next `replay` or `test` then removes those nobody edited. Edited
-   replays and earlier editing checkouts only lose `node_modules`, which
-   `vp i` in the checkout restores. Test logs stay.
+   The next `replay` or `test` then removes those that hold nothing but the
+   tool's own output. All others, and earlier editing checkouts, only lose
+   the installed `node_modules`, which `vp i` in the checkout restores.
+   Test logs stay.
 5. Put the reviewed commit on this layer's `main`. Push it directly if the
    branch allows that. If `main` takes pull requests only, push a branch, open
    the pull request and merge it once its required check passes. A squash or

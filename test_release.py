@@ -3,10 +3,10 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -73,74 +73,169 @@ class Release(unittest.TestCase):
         for name in ("candidate", "output"):
             self.assertTrue((Path(name) / "keep").exists())
 
-    def test_tidy_removes_only_unused_copies_nobody_edited(self):
+    def tidy_copies(self, copies, before=None, extra=lambda home: None):
+        """Make old copies with one edit each, tidy, and return what is left with its trees."""
         home = self.root / "copies"
-        current = home / "current"
+        work_name = "work-" + "a" * 32
 
         def git(tree, *args):
             return release.git(tree, "-c", "user.name=T", "-c", "user.email=t@example.invalid", *args)
 
-        def copy(name, age=2, edit=lambda source, work: None, packages=True):
+        self.git = git
+        template = home / "template"
+        source, work = template / "source", template / work_name
+        source.mkdir(parents=True)
+        git(source, "init", "-qb", "custom")
+        (source / ".gitignore").write_text("node_modules/\ndist/\n.env\n")
+        (source / "file").touch()
+        git(source, "add", ".")
+        git(source, "commit", "-qm", "Start")
+        tip = git(source, "rev-parse", "HEAD")
+        for name in ("config", "status", "result"):
+            st.save(template / (name + ".json"), {})
+        st.save(template / "baseline.json", dict(tip=tip, branch="custom"))
+        git(source, "worktree", "add", "-q", "--detach", str(work), tip)
+        git(work, "commit", "-q", "--allow-empty", "-m", "Rebased")
+        git(source, "update-ref", "refs/frontend/candidates/key", git(work, "rev-parse", "HEAD"))
+        for tree in (source, work):
+            for made in ("node_modules/a", "apps/web/node_modules/b", "apps/web/dist/c"):
+                (tree / made).parent.mkdir(parents=True)
+                (tree / made).touch()
+        for name, edit in copies.items():
             run = home / name
-            source = run / "source"
-            source.mkdir(parents=True)
-            git(source, "init", "-q")
-            (source / ".gitignore").write_text("node_modules/\n")
-            (source / "file").touch()
-            git(source, "add", ".")
-            git(source, "commit", "-qm", "Start")
-            tip = git(source, "rev-parse", "HEAD")
-            st.save(run / "baseline.json", dict(tip=tip))
-            work = run / ("work-" + "a" * 32)
-            git(source, "worktree", "add", "-q", "--detach", str(work), tip)
-            git(work, "commit", "-q", "--allow-empty", "-m", "Rebased")
-            git(source, "update-ref", "refs/frontend/candidates/key", git(work, "rev-parse", "HEAD"))
-            for tree in (source, work) if packages else ():
-                (tree / "node_modules").mkdir()
-            edit(source, work)
-            when = time.time() - age * release.DAY
-            for path in [*run.rglob("*"), run]:
-                os.utime(path, (when, when), follow_symlinks=False)
-            return run
-
-        def commit(source, work):
-            git(work, "commit", "-q", "--allow-empty", "-m", "By hand")
-
-        def stash(source, work):
-            (source / "file").write_text("edit")
-            git(source, "stash")
-
-        copy("current")
-        copy("replay-done")
-        copy("replay-recent", age=0.5)
-        edited = [
-            copy("replay-changed", edit=lambda source, work: (work / "file").write_text("edit")),
-            copy("replay-staged", edit=lambda source, work: (
-                (source / "new").touch(), git(source, "add", "new"))),
-            copy("replay-untracked", edit=lambda source, work: (work / "new").touch()),
-            copy("replay-committed", edit=commit),
-            copy("replay-stashed", edit=stash),
-            copy("b" * 64),
-        ]
-        later = copy("replay-edited-later", edit=lambda source, work: (work / "file").write_text("x"))
-        os.utime(later / ("work-" + "a" * 32) / "file")
-        (home / "test-logs").mkdir()
-        (home / "old-interrupted/part").mkdir(parents=True)
-        (home / "replay-broken/source/.git").mkdir(parents=True)
-        os.utime(home / "replay-broken", (0, 0))
-        with patch.object(release, "workspace", return_value=current), redirect_stderr(io.StringIO()):
+            shutil.copytree(template, run, symlinks=True)
+            subprocess.run(
+                ["git", "worktree", "repair", str(run / work_name)],
+                cwd=run / "source", check=True, capture_output=True,
+            )
+            edit(run, run / "source", run / work_name)
+        shutil.rmtree(template)
+        extra(home)
+        for path in home.rglob("*"):
+            if ".new" not in path.name:
+                os.utime(path, (0, 0), follow_symlinks=False)
+        with (
+            patch.object(release, "workspace", return_value=home / ("c" * 64)),
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            if before:
+                before(home)
             release.tidy(self.root)
-        self.assertEqual(
-            {path.name for path in home.iterdir()},
-            {"current", "replay-recent", "replay-edited-later", "test-logs", "replay-broken"}
-            | {run.name for run in edited},
+        self.errors = errors.getvalue()
+        return {path.name: len(list(path.glob("*/node_modules"))) for path in home.iterdir()}
+
+    def test_tidy_removes_only_old_replays_that_hold_nothing_else(self):
+        def write(name):
+            return lambda run, source, work: (run / name.format(work=work.name)).write_text("mine")
+
+        def stage(run, source, work):
+            (source / "new").touch()
+            self.git(source, "add", "new")
+
+        def commit(run, source, work):
+            self.git(work, "commit", "-q", "--allow-empty", "-m", "By hand")
+
+        def branch(run, source, work):
+            self.git(source, "switch", "-qc", "mine")
+            self.git(source, "commit", "-q", "--allow-empty", "-m", "By hand")
+            self.git(source, "switch", "-q", "custom")
+
+        def stash(run, source, work):
+            (source / "file").write_text("mine")
+            self.git(source, "stash")
+
+        def rebase(run, source, work):
+            (Path(self.git(work, "rev-parse", "--absolute-git-dir")) / "rebase-merge").mkdir()
+
+        kept = dict(
+            changed_=write("{work}/file"),
+            untrack_=write("source/new"),
+            ignored_=write("source/.env"),
+            notes___=write("notes.md"),
+            staged__=stage,
+            commits_=commit,
+            branch__=branch,
+            stashed_=stash,
+            rebasing=rebase,
         )
-        for run in edited:
-            self.assertFalse(list(run.glob("*/node_modules")), run.name)
-            self.assertTrue((run / "source/file").exists())
-        self.assertEqual((home / "replay-changed" / ("work-" + "a" * 32) / "file").read_text(), "edit")
-        for name in ("current", "replay-recent", "replay-edited-later"):
-            self.assertEqual(len(list((home / name).glob("*/node_modules"))), 2, name)
+        copies = {"replay-" + name: edit for name, edit in kept.items()}
+        copies |= {"c" * 64: lambda *_: None, "b" * 64: lambda *_: None}
+        self.assertEqual(
+            self.tidy_copies(copies | {"replay-finished": lambda *_: None}),
+            {name: 0 for name in copies} | {"c" * 64: 2},
+        )
+        self.assertEqual(self.errors, "")
+
+    def test_tidy_leaves_copies_in_use_and_folders_it_did_not_make(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+
+        def link(run, source, work):
+            source.rename(outside / "source")
+            source.symlink_to(outside / "source")
+
+        def worktree(run, source, work):
+            self.git(source, "worktree", "add", "-q", "--detach", str(outside / "tree"))
+
+        def force(run, source, work):
+            self.git(source, "add", "-f", "node_modules/a")
+
+        def broken(value):
+            return lambda run, source, work: (run / "baseline.json").write_text(value)
+
+        copies = {
+            "replay-recent__": lambda run, source, work: (work / "apps/web/dist/c.new").touch(),
+            "replay-linked__": link,
+            "replay-worktree": worktree,
+            "replay-of-mine": lambda *_: None,
+            "old-notes": lambda *_: None,
+            "replay-null____": broken("null"),
+            "replay-text____": broken("{"),
+            "replay-forced__": force,
+        }
+
+        def extra(home):
+            (home / ("old-" + "d" * 32) / "part").mkdir(parents=True)
+            (home / ("old-" + "e" * 32)).symlink_to(outside)
+            (home / "test-logs").mkdir()
+
+        left = self.tidy_copies(copies, extra=extra)
+        self.assertEqual(
+            left,
+            {name: 2 for name in copies}
+            | {"replay-forced__": 1, "old-" + "e" * 32: 1, "test-logs": 0},
+        )
+        self.assertTrue((outside / "source/node_modules/a").exists())
+        self.assertIn("replay-null____", self.errors)
+        self.assertIn("replay-text____", self.errors)
+
+    def test_tidy_brings_back_a_replay_that_changes_while_it_is_removed(self):
+        rename = Path.rename
+
+        def save_then_rename(path, target):
+            if path.name == "replay-changing":
+                (path / "source/file").write_text("mine")
+            return rename(path, target)
+
+        with patch.object(Path, "rename", save_then_rename):
+            left = self.tidy_copies({"replay-changing": lambda *_: None})
+        self.assertEqual(left, {"replay-changing": 2})
+        self.assertEqual((self.root / "copies/replay-changing/source/file").read_text(), "mine")
+
+    def test_tidy_finishes_after_an_interruption(self):
+        def hold(home):
+            (home / "replay-held____").rename(home / "held-replay-held____")
+
+        self.assertEqual(self.tidy_copies({"replay-held____": lambda *_: None}, before=hold), {})
+
+    def test_tidy_reports_a_folder_it_cannot_list(self):
+        (self.root / "file").touch()
+        with (
+            patch.object(release, "workspace", return_value=self.root / "file/copy"),
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            release.tidy(self.root)
+        self.assertIn("Could not tidy", errors.getvalue())
 
     def test_replay_refuses_inputs_git_status_hides(self):
         Path("frontend").mkdir()
