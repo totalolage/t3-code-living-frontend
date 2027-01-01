@@ -101,11 +101,12 @@ def used_since(run, moment):
 
 def untouched(run, trees):
     """Whether a replay is only what the tool made, so the same commit can make it again."""
-    source = run / "source"
     baseline = read(run / "baseline.json")
+    # Asked in every tree, since a worktree can have refs of its own.
     refs = dict(
         reversed(line.split())
-        for line in git(source, "for-each-ref", "--format=%(objectname) %(refname)").splitlines()
+        for tree in trees
+        for line in git(tree, "for-each-ref", "--format=%(objectname) %(refname)").splitlines()
     )
     made = ("refs/frontend/candidates/", "refs/frontend/releases/")
     own = {name: refs[name] for name in refs if not name.startswith(made)}

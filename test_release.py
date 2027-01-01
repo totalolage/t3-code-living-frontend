@@ -152,6 +152,11 @@ class Release(unittest.TestCase):
             self.git(work, "tag", "mine")
             self.git(work, "switch", "-q", "--detach", "HEAD^")
 
+        def private(run, source, work):
+            commit(run, source, work)
+            self.git(work, "update-ref", "refs/worktree/mine", "HEAD")
+            self.git(work, "switch", "-q", "--detach", "HEAD^")
+
         def hide(flag):
             def edit(run, source, work):
                 self.git(work, "update-index", flag, "file")
@@ -161,6 +166,7 @@ class Release(unittest.TestCase):
 
         kept = dict(
             tagged__=tag,
+            private_=private,
             assumed_=hide("--assume-unchanged"),
             skipped_=hide("--skip-worktree"),
             changed_=write("{work}/file"),
