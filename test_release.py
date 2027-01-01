@@ -147,7 +147,22 @@ class Release(unittest.TestCase):
         def rebase(run, source, work):
             (Path(self.git(work, "rev-parse", "--absolute-git-dir")) / "rebase-merge").mkdir()
 
+        def tag(run, source, work):
+            commit(run, source, work)
+            self.git(work, "tag", "mine")
+            self.git(work, "switch", "-q", "--detach", "HEAD^")
+
+        def hide(flag):
+            def edit(run, source, work):
+                self.git(work, "update-index", flag, "file")
+                (work / "file").write_text("mine")
+
+            return edit
+
         kept = dict(
+            tagged__=tag,
+            assumed_=hide("--assume-unchanged"),
+            skipped_=hide("--skip-worktree"),
             changed_=write("{work}/file"),
             untrack_=write("source/new"),
             ignored_=write("source/.env"),
@@ -227,6 +242,27 @@ class Release(unittest.TestCase):
             (home / "replay-held____").rename(home / "held-replay-held____")
 
         self.assertEqual(self.tidy_copies({"replay-held____": lambda *_: None}, before=hold), {})
+
+    def test_tidy_never_replaces_a_folder_when_it_brings_one_back(self):
+        def extra(home):
+            for name in ("replay-notes", "replay-both____"):
+                for path in (home / name, home / ("held-" + name)):
+                    path.mkdir()
+                    (path / "text").write_text(path.name)
+
+        left = self.tidy_copies({}, extra=extra)
+        self.assertEqual(len(left), 4)
+        for name in left:
+            self.assertEqual((self.root / "copies" / name / "text").read_text(), name)
+
+    def test_tidy_does_not_follow_a_linked_folder(self):
+        def link(home):
+            home.rename(self.root / "elsewhere")
+            home.symlink_to(self.root / "elsewhere")
+
+        left = self.tidy_copies({"replay-finished": lambda *_: None}, before=link)
+        self.assertEqual(left, {"replay-finished": 2})
+        self.assertIn("Could not tidy", self.errors)
 
     def test_tidy_reports_a_folder_it_cannot_list(self):
         (self.root / "file").touch()

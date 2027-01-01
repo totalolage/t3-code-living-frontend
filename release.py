@@ -50,6 +50,7 @@ def committed(project):
 
 
 DAY = 24 * 60 * 60
+REPLAY = "replay-[a-z0-9_]{8}"
 WORK = "work-[0-9a-f]{32}"
 # All that `replay` and `test` put into a copy. One with anything else in it is kept.
 RUN_FILE = re.compile(
@@ -106,7 +107,8 @@ def untouched(run, trees):
         reversed(line.split())
         for line in git(source, "for-each-ref", "--format=%(objectname) %(refname)").splitlines()
     )
-    own = {name: refs[name] for name in refs if not name.startswith(("refs/tags/", "refs/frontend/"))}
+    made = ("refs/frontend/candidates/", "refs/frontend/releases/")
+    own = {name: refs[name] for name in refs if not name.startswith(made)}
     known = {refs[name] for name in refs if name.startswith("refs/frontend/candidates/")}
     if own != {"refs/heads/" + baseline["branch"]: baseline["tip"]} or not all(
         RUN_FILE.fullmatch(path.name) for path in run.iterdir()
@@ -118,6 +120,8 @@ def untouched(run, trees):
         if (
             git(tree, "rev-parse", "HEAD") not in known | {baseline["tip"]}
             or any(os.path.lexists(state / name) for name in UNFINISHED)
+            # Git hides changes in files it was told to assume unchanged or to skip.
+            or any(row[:2] != "H " for row in git(tree, "ls-files", "-v").splitlines())
             or not all(row[:3] == "!! " and GENERATED.fullmatch(row[3:]) for row in rows if row)
         ):
             return False
@@ -145,9 +149,11 @@ def tidy_copy(run, moment):
     if re.fullmatch("old-[0-9a-f]{32}", run.name) and real_directory(run):
         shutil.rmtree(run)
         return
-    if run.name.startswith("held-replay-"):
-        run = run.rename(run.with_name(run.name.removeprefix("held-")))
-    replayed = re.fullmatch("replay-[a-z0-9_]{8}", run.name)
+    if re.fullmatch("held-" + REPLAY, run.name) and real_directory(run):
+        home = run.with_name(run.name.removeprefix("held-"))
+        require(not os.path.lexists(home), f"{home.name} exists too")
+        run = run.rename(home)
+    replayed = re.fullmatch(REPLAY, run.name)
     if not (replayed or re.fullmatch("[0-9a-f]{64}", run.name)):
         return
     trees = source_trees(run)
@@ -174,11 +180,13 @@ def tidy(project):
     problems = (OSError, ValueError, LookupError, TypeError, AttributeError, subprocess.SubprocessError)
     current = workspace(project)
     moment = time.time() - DAY
-    try:
-        runs = sorted(current.parent.resolve().iterdir())
-    except FileNotFoundError:
+    if not os.path.lexists(current.parent):
         return
-    except OSError as error:
+    try:
+        # A link here could lead to the copies of another checkout.
+        require(all(map(real_directory, current.parents[:2])), f"{current.parent} is not a folder")
+        runs = sorted(current.parent.resolve().iterdir())
+    except (OSError, ValueError) as error:
         print(f"Could not tidy: {error}", file=sys.stderr)
         return
     for run in runs:
